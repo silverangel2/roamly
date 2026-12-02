@@ -313,6 +313,130 @@ export interface RunBuildOptions {
    *  waiting trip starts ONE bounded build instead of re-draining
    *  the whole queue inside a traveler's request lifecycle. */
   onlyDestinationId?: string;
+  /** Pack-ready push hook (2026-12-02): called once per successful
+   *  publish with the published version's destination. Default =
+   *  advanceTripsWaitingOnPack — the trips waiting on this pack are
+   *  advanced at once (push, not poll). Checks inject a spy/fake.
+   *  A throwing hook never fails the publish: runBuildJob catches
+   *  it and logs, and the poll backstop still applies. */
+  onPackPublished?: (args: { destinationId: string; version: PackVersionRecord }) => Promise<void> | void;
+}
+
+/** One staged-generation advance, as scheduled by the pack-ready
+ *  push. The production scheduler is scheduleStagedGenerationAdvance
+ *  — the exact seam trip creation already uses. */
+export type PackReadyAdvanceParams = {
+  tripId: string;
+  reason: string;
+  requestId?: string;
+};
+
+/** Dependencies of the pack-ready advance. Production uses the
+ *  defaults (the Supabase trip lookup + the staged-generation
+ *  seam); checks inject fakes. */
+export type PackReadyAdvanceDeps = {
+  /** Find the trip ids whose staged state waits on this destination's
+   *  pack. Production: the Supabase roamly_trips metadata query
+   *  below. Checks inject a fake. */
+  findWaitingTripIds?: (destinationId: string) => Promise<string[]>;
+  /** Schedule a staged-generation advance for one trip. Production:
+   *  scheduleStagedGenerationAdvance. Checks inject a fake. */
+  scheduleAdvance?: (params: PackReadyAdvanceParams) => void | Promise<void>;
+};
+
+/** Production trip lookup for the pack-ready push: the trips whose
+ *  staged generation state carries waitingOnPack.destinationId ==
+ *  this destination. waitingOnPack is set by the zero-engine outline
+ *  stage while the trip waits for its pack build and cleared when
+ *  the outline succeeds, so a match IS a trip still waiting on
+ *  this pack — never a trip that already moved on. Returns [] when
+ *  the admin client is unconfigured (no Supabase service role in
+ *  this process) or the read fails: the push is best-effort and the
+ *  poll backstop still applies. */
+async function findTripsWaitingOnPack(destinationId: string): Promise<string[]> {
+  const { createSupabaseAdminClient } = await import("@/lib/supabase/admin");
+  const admin = createSupabaseAdminClient();
+  if (!admin) return [];
+  const { data, error } = await admin
+    .from("roamly_trips")
+    .select("id")
+    .filter("metadata->generation->waitingOnPack->>destinationId", "eq", destinationId);
+  if (error || !data) return [];
+  return (data as { id: unknown }[])
+    .map((row) => (typeof row.id === "string" ? row.id : ""))
+    .filter((id) => id.length > 0);
+}
+
+/** Production advance scheduler for the pack-ready push: the exact
+ *  seam trip creation already uses. Dynamically imported so the
+ *  pack builder's module graph stays free of the background-drive
+ *  chain (and so plain-node checks can load this file without a
+ *  Next request scope — after() is only ever called inside the
+ *  imported seam, never here). */
+async function defaultScheduleAdvance(params: PackReadyAdvanceParams): Promise<void> {
+  const { scheduleStagedGenerationAdvance } = await import("@/lib/roamly/stagedGenerationBackground");
+  scheduleStagedGenerationAdvance({
+    tripId: params.tripId,
+    reason: params.reason,
+    requestId: params.requestId
+  });
+}
+
+/**
+ * PACK-READY PUSH (2026-12-02, slow-generation stall): advance the
+ * trips waiting on a destination's pack the moment it publishes —
+ * push, not poll.
+ *
+ * The stall it fixes: a cold city needs a pack build (~3m22s–3m30s
+ * via the Overture extract lane), the outline stage releases the job
+ * as `waiting` with next_attempt_at = now + 90 s, and once the pack
+ * publishes NOTHING tells the generation driver — the job is only
+ * re-claimed by a later poll wake, ~70–98 s later. Pack build +
+ * re-claim lag ≈ 4m45s > the runner's 300 s window (Ashgabat Dec 2:
+ * pack requested 12:40:01Z, published 12:43:36Z, trip completed
+ * 12:44:55Z). A warm pack (London Nov 30) builds in 24.3 s, which
+ * proves the wait — not the generation — is the cost. With the push,
+ * a cold city costs pack-ready (~205–220 s) + ~11 s generation,
+ * inside the window.
+ *
+ * Returns the advanced trip ids. Never throws: a lookup or
+ * scheduling failure is logged and the poll backstop (the 90 s
+ * pack-wait release) still applies, so a failed push can never
+ * break the publish it follows. Each trip is advanced independently
+ * — one failing advance never blocks the rest.
+ */
+export async function advanceTripsWaitingOnPack(
+  destinationId: string,
+  packVersionId: string,
+  deps: PackReadyAdvanceDeps = {}
+): Promise<string[]> {
+  const findWaitingTripIds = deps.findWaitingTripIds ?? findTripsWaitingOnPack;
+  const scheduleAdvance = deps.scheduleAdvance ?? defaultScheduleAdvance;
+  let tripIds: string[];
+  try {
+    tripIds = await findWaitingTripIds(destinationId);
+  } catch (err) {
+    console.warn(
+      `[packs] pack_ready advance lookup failed destination=${destinationId} error=${err instanceof Error ? err.message : String(err)}`
+    );
+    return [];
+  }
+  const advanced: string[] = [];
+  for (const tripId of tripIds) {
+    try {
+      await scheduleAdvance({
+        tripId,
+        reason: "pack_ready",
+        requestId: `pack_ready:${destinationId}:${packVersionId}`
+      });
+      advanced.push(tripId);
+    } catch (err) {
+      console.warn(
+        `[packs] pack_ready advance failed trip=${tripId} destination=${destinationId} error=${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+  return advanced;
 }
 
 /**
@@ -379,10 +503,30 @@ export async function runBuildJob(
     }
     throw err;
   };
+  // PACK-READY PUSH (2026-12-02): the pack is live — advance the
+  // trips waiting on it at once instead of leaving them for a later
+  // poll wake. A failed push never fails the publish: the hook is
+  // caught here, and the 90 s pack-wait release still re-claims the
+  // trip on the next poll wake (the pre-fix behavior).
+  const notifyPublished = async (published: PackVersionRecord): Promise<void> => {
+    const hook =
+      options.onPackPublished ??
+      ((args: { destinationId: string; version: PackVersionRecord }) =>
+        advanceTripsWaitingOnPack(args.destinationId, args.version.dto.packVersionId));
+    try {
+      await hook({ destinationId: destination.destinationId, version: published });
+    } catch (err) {
+      console.warn(
+        `[packs] pack_ready advance failed destination=${destination.destinationId} version=${published.dto.packVersionId} error=${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  };
   const budgetMs = options.kickBudgetMs;
   if (budgetMs === undefined) {
     try {
-      return await publish(await collector(destination));
+      const published = await publish(await collector(destination));
+      await notifyPublished(published);
+      return published;
     } catch (err) {
       return recordFailure(err);
     }
@@ -463,7 +607,9 @@ export async function runBuildJob(
     return recordFailure(winner.err);
   }
   try {
-    return await publish(winner.collected);
+    const published = await publish(winner.collected);
+    await notifyPublished(published);
+    return published;
   } catch (err) {
     return recordFailure(err);
   }
