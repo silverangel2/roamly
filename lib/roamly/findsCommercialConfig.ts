@@ -86,9 +86,12 @@ export const findsWidgets = {
   }
 } satisfies Record<string, FindsWidgetConfig>;
 
+// Hidden 2026-12-08 (weekly booking audit): the KKday promo link below
+// redirects to an expired promo page that 404s. Keep the config intact;
+// re-enable (enabled: true) only with a fresh Travelpayouts KKday link.
 export const activeFindsPromo: FindsPromoConfig = {
   id: "kkday-current-promo",
-  enabled: true,
+  enabled: false,
   type: "tracked_link",
   eyebrow: "A little extra to discover",
   headline: "Find something memorable for the journey",

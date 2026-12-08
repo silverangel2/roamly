@@ -5,7 +5,8 @@
  *   flight booked but no hotel   -> Stay22 hotel offer
  *   hotel booked but no arrival transfer -> Intui transfer offer
  *   international destination but no eSIM/data -> Airalo eSIM offer
- *   no tours/activities booked   -> KKday tours offer
+ *   no tours/activities booked   -> (KKday tours offer hidden 2026-12-08:
+ *                                   dead promo link; no tours offer made)
  *   no car booked                -> GetRentACar offer
  *   generic gap                  -> Amazon travel-gear offer (tag from config, never hardcoded here)
  *
@@ -32,7 +33,6 @@ export type TripGapType = (typeof TRIP_GAP_TYPES)[number];
  *  These are the canonical Junel-approved affiliate endpoints:
  *  - Stay22 smart link (hotels)
  *  - Intui tracked link (airport transfers)
- *  - KKday tracked promo link (tours — labeled as a browse link, never an exact product)
  *  - Travelpayouts widget identifiers trs=549715 / shmarker=750294 (flights, eSIM)
  *  - GetRentacar tracked link (rental cars — the same link the /finds
  *    "Find a car for the road" deal uses; resolves to getrentacar.com
@@ -41,7 +41,6 @@ export type TripGapType = (typeof TRIP_GAP_TYPES)[number];
 export const GAP_AFFILIATE_SOURCES = {
   stay22SmartLink: "https://booking.stay22.com/roamly/YhpfMFjm2n",
   intuiTransferLink: "https://intui.tpo.lu/6GQiV5Ai",
-  kkdayPromoLink: "https://kkday.tpo.lu/DrPvqlSH",
   getRentacarLink: "https://getrentacar.tpo.lu/l16uVhOn",
   travelpayouts: {
     origin: "https://tpwdgt.com",
@@ -175,7 +174,6 @@ export function detectTripGaps(params: {
   const hasFlight = hasLiveBookingOfType(bookings, ["flight"]);
   const hasHotel = hasLiveBookingOfType(bookings, ["hotel"]);
   const hasTransfer = hasLiveBookingOfType(bookings, ["transport"]);
-  const hasTours = hasLiveBookingOfType(bookings, ["attraction", "ticket", "tour", "event"]);
   const hasCar = hasLiveBookingOfType(bookings, ["car_rental"]);
   const hasConnectivity = bookings.some(
     (booking) =>
@@ -197,9 +195,11 @@ export function detectTripGaps(params: {
   if (isInternationalTrip(trip) && !hasConnectivity) {
     maybeAdd("esim", "You're crossing a border — no data/eSIM plan is on file yet.");
   }
-  if (!hasTours) {
-    maybeAdd("tours", "No tours or activities are booked for this trip yet.");
-  }
+  // Tours gap hidden 2026-12-08: the KKday promo link it offered
+  // redirects to an expired page that 404s, so no tours offer is
+  // made. Restore the maybeAdd("tours", ...) detection (and the
+  // buildGapOffer tours case) only with a fresh Travelpayouts
+  // KKday link.
   if (!hasCar && !hasTransfer) {
     maybeAdd("car", "No rental car is on file for getting around.");
   }
@@ -244,7 +244,7 @@ function esimWidgetSrc(country: string) {
 /**
  * Build the one offer per gap. The affiliate endpoints are exactly the /finds
  * cards' endpoints — nothing new is invented. Exact-product claims are never
- * made: Klook/KKday links are labeled as aid-tagged browse/search links.
+ * made: tracked links are labeled as browse/search links.
  */
 export function buildGapOffer(gap: TripGapType, trip: GapTripInput, amazonSearchUrl: (query: string) => string): GapOffer {
   const destination = (trip.destinationLabel || "").trim() || "your destination";
@@ -282,15 +282,10 @@ export function buildGapOffer(gap: TripGapType, trip: GapTripInput, amazonSearch
         widget: { src: esimWidgetSrc(trip.destinationCountry || ""), minHeight: 190 }
       };
     case "tours":
-      return {
-        ...base,
-        eyebrow: "A little extra to discover",
-        title: "Find something memorable",
-        description: "Browse the current experience selection — a browse link, not a specific product. Verify dates and availability before booking.",
-        href: GAP_AFFILIATE_SOURCES.kkdayPromoLink,
-        ctaLabel: "Browse experiences",
-        providerLabel: "KKday"
-      };
+      // Unreachable while tours detection is hidden (2026-12-08, dead
+      // KKday promo link): fall through to the generic gear offer so
+      // no dead link can ever be served. Restore the KKday browse
+      // offer here only with a fresh Travelpayouts KKday link.
     case "car":
       // A tracked link, not the Travelpayouts widget: the widget script was
       // the card's ONLY way forward (TripGapCards renders no CTA beside a

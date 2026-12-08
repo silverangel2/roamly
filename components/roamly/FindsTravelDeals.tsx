@@ -1,4 +1,4 @@
-import { ArrowUpRight, BedDouble, CarFront, Send, ShoppingBag, Smartphone, Ticket, Truck, Wifi } from "lucide-react";
+import { ArrowUpRight, BedDouble, CarFront, Send, ShoppingBag, Smartphone, Truck, Wifi } from "lucide-react";
 const FLIGHTS_AFFILIATE_URL =
   "https://aviasales.tpo.lu/ouGJJ2lr";
 
@@ -19,14 +19,9 @@ const DEALS = [
       <Send className="h-7 w-7" strokeWidth={1.8} aria-hidden="true" />
     )
   },
-  {
-    title: "Tours & activities",
-    via: "Book tours & experiences · KKday via Travelpayouts",
-    href: "https://kkday.tpo.lu/DrPvqlSH",
-    icon: (
-      <Ticket className="h-7 w-7" strokeWidth={1.8} aria-hidden="true" />
-    )
-  },
+  // "Tours & activities" (KKday) hidden 2026-12-08: its promo link
+  // redirects to an expired page that 404s. Restore this entry only
+  // with a fresh Travelpayouts KKday link.
   {
     title: "Airport transfers",
     via: "Book door-to-door rides · Intui via Travelpayouts",

@@ -213,6 +213,7 @@
     "test:pack-read-perf": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs --import ./scripts/roamly-test-server-only-register.mjs scripts/roamly-pack-read-perf-checks.mjs",
     "test:pack-ready-advance": "node --experimental-strip-types --import ./scripts/roamly-phase5-test-register.mjs scripts/roamly-pack-ready-advance-checks.mjs",
     "test:solver-starvation": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs scripts/roamly-solver-starvation-checks.mjs",
+    "test:kkday-dead-link": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs scripts/roamly-kkday-dead-link-checks.mjs",
     "test:typo-tolerance": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs --import ./scripts/roamly-test-server-only-register.mjs scripts/roamly-typo-tolerance-checks.mjs",
     "test:boardui-day-map": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs scripts/roamly-boardui-day-map-checks.mjs",
     "test:boardui-live-companion": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs scripts/roamly-boardui-live-companion-checks.mjs",
