@@ -91,6 +91,15 @@ export const RANK: Record<string, number> = {
 // after a gap; headline kinds are never relaxed and never repeat.
 const RELAX_KINDS: readonly string[] = ["market", "park"];
 const RELAX_GAP_DAYS = 4;
+// Starvation fallback cap (2026-12-08, Singapore/Longyan blank
+// days): when no eligible candidate sits within the profile leg
+// cap, pick() widens the allowed leg distance in doubling steps up
+// to this cap. No destination-radius/excursion constant exists in
+// the engine to reuse; 16 km covers a whole city footprint (the
+// Singapore pack's candidates reach ~9.8 km from centre) while
+// still refusing cross-region legs. Eligibility never widens —
+// only the distance gate does.
+const STARVATION_MAX_LEG_KM = 16;
 const DAY_END = 17 * 60 + 30;
 const LUNCH_TARGET = 12 * 60 + 15;
 
@@ -601,32 +610,60 @@ export function solveTrip(pack: EnginePack, spec: SolveSpec): SolveResult {
     } = {}
   ): Pick | null {
     const { maxLegKm = profile.maxLegKm, maxEnd = DAY_END, prevKind = null, kinds = null } = opts;
-    let best: Pick | null = null;
-    for (const c of pool) {
-      const u = usable(c, dayIdx);
-      if (!u) continue;
-      if (kinds && !kinds.includes(c.kind)) continue;
-      if (!farFromUsed(c, u === "repeat")) continue;
-      const km = haversineKm(fromPos, c.pos);
-      if (km > maxLegKm) continue;
-      const hours = hoursFor(c, date);
-      const arrival = atTime + travelMin(km, "walk");
-      const chk = slotCheck(hours, arrival, DURATIONS[c.kind] || 45);
-      if (!chk.ok) continue;
-      if (chk.start + (DURATIONS[c.kind] || 45) > maxEnd) continue;
-      const effRank = (RANK[c.kind] ?? 9) + (c.kind === prevKind ? 3 : 0);
-      const score: [number, number, string] = [effRank, km, c.name];
-      if (
-        !best ||
-        score[0] < best.score[0] ||
-        (score[0] === best.score[0] &&
-          (score[1] < best.score[1] - 1e-9 ||
-            (Math.abs(score[1] - best.score[1]) <= 1e-9 && score[2] < best.score[2])))
-      ) {
-        best = { c, hours, chk, score };
+    // One scan at one distance gate. Every eligibility rule —
+    // used/name ledgers, anti-clustering, kind filter, hours, day
+    // end — applies identically at every gate; only `limitKm`
+    // changes. `nearestFirst` is the starvation-fallback scoring:
+    // once the gate has widened, the nearest eligible candidate
+    // wins, so a starved day reaches the closest real place rather
+    // than a higher-ranked one across the city.
+    const scan = (limitKm: number, nearestFirst: boolean): Pick | null => {
+      let best: Pick | null = null;
+      for (const c of pool) {
+        const u = usable(c, dayIdx);
+        if (!u) continue;
+        if (kinds && !kinds.includes(c.kind)) continue;
+        if (!farFromUsed(c, u === "repeat")) continue;
+        const km = haversineKm(fromPos, c.pos);
+        if (km > limitKm) continue;
+        const hours = hoursFor(c, date);
+        const arrival = atTime + travelMin(km, "walk");
+        const chk = slotCheck(hours, arrival, DURATIONS[c.kind] || 45);
+        if (!chk.ok) continue;
+        if (chk.start + (DURATIONS[c.kind] || 45) > maxEnd) continue;
+        const effRank = (RANK[c.kind] ?? 9) + (c.kind === prevKind ? 3 : 0);
+        const score: [number, number, string] = nearestFirst
+          ? [km, effRank, c.name]
+          : [effRank, km, c.name];
+        if (
+          !best ||
+          score[0] < best.score[0] ||
+          (score[0] === best.score[0] &&
+            (score[1] < best.score[1] - 1e-9 ||
+              (Math.abs(score[1] - best.score[1]) <= 1e-9 && score[2] < best.score[2])))
+        ) {
+          best = { c, hours, chk, score };
+        }
       }
+      return best;
+    };
+    const withinCap = scan(maxLegKm, false);
+    if (withinCap) return withinCap;
+    // Starvation fallback (2026-12-08): the reachable pool is empty
+    // at the profile leg cap — on a thin/partial pack this is how
+    // whole days came back blank (Singapore days 2-4, Longyan days
+    // 2-5). Widen the gate in doubling steps to the cap and take
+    // the nearest eligible candidate at the first step that yields
+    // one. A dense pool never reaches here, so healthy solves are
+    // unchanged; a genuinely exhausted pool still returns null.
+    const capKm = Math.max(maxLegKm, STARVATION_MAX_LEG_KM);
+    let limitKm = maxLegKm;
+    while (limitKm < capKm) {
+      limitKm = Math.min(capKm, limitKm > 0 ? limitKm * 2 : capKm);
+      const widened = scan(limitKm, true);
+      if (widened) return widened;
     }
-    return best;
+    return null;
   }
 
   function buildDay(dayIdx: number): EngineDay {
