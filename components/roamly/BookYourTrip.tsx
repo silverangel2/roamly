@@ -1,4 +1,4 @@
-import { ArrowRight, BedDouble, ShoppingBag, Ticket } from "lucide-react";
+import { ArrowRight, BedDouble, ShoppingBag } from "lucide-react";
 import { translateExactText } from "@/lib/i18n";
 import { getServerLocale } from "@/lib/i18n-server";
 const PARTNERS = [
@@ -11,15 +11,9 @@ const PARTNERS = [
     cta: "Search stays on Stay22",
     href: "https://booking.stay22.com/roamly/YhpfMFjm2n",
   },
-  {
-    icon: (
-      <Ticket className="h-7 w-7" strokeWidth={1.8} aria-hidden="true" />
-    ),
-    title: "Tours & activities",
-    copy: "Day trips, tickets, and local experiences — book on KKday.",
-    cta: "Book tours on KKday",
-    href: "https://kkday.tpo.lu/DrPvqlSH",
-  },
+  // "Tours & activities" (KKday) hidden 2026-12-08: its promo link
+  // redirects to an expired page that 404s. Restore this entry only
+  // with a fresh Travelpayouts KKday link.
   {
     icon: (
       <ShoppingBag className="h-7 w-7" strokeWidth={1.8} aria-hidden="true" />

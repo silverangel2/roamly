@@ -197,9 +197,16 @@ check("gap offers reuse the /finds affiliate endpoints — nothing new invented"
   const transfer = gaps.buildGapOffer("transfer", tripBase, amazon);
   assert.equal(transfer.href, "https://intui.tpo.lu/6GQiV5Ai");
   assert.equal(transfer.providerLabel, "Intui");
+  // Tours offer hidden 2026-12-08: the KKday promo link redirects to
+  // an expired page that 404s. Detection must never emit a tours gap
+  // and no offer may carry the dead link, until a fresh Travelpayouts
+  // KKday link restores it.
   const tours = gaps.buildGapOffer("tours", tripBase, amazon);
-  assert.equal(tours.href, "https://kkday.tpo.lu/DrPvqlSH");
-  assert.ok(/browse/i.test(tours.ctaLabel + tours.description), "tours offer is labeled as browsing, not an exact product");
+  assert.ok(!tours.href.includes("kkday.tpo.lu"), "tours offer must not carry the dead KKday link");
+  assert.ok(
+    !gaps.detectTripGaps({ trip: tripBase, bookings: [booking("hotel")], preferences: NO_PREFS }).map((g) => g.type).includes("tours"),
+    "tours gap is not detected while the KKday link is dead"
+  );
   const esim = gaps.buildGapOffer("esim", tripBase, amazon);
   assert.ok(esim.widget, "esim offer carries the widget embed");
   assert.ok(esim.widget.src.includes("trs=549715") && esim.widget.src.includes("shmarker=750294"), "esim widget keeps the approved identifiers");
