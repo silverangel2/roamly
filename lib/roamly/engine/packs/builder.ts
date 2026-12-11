@@ -331,6 +331,19 @@ export type PackReadyAdvanceParams = {
   requestId?: string;
 };
 
+/** The recorded outcome of one pack-ready advance attempt
+ *  (2026-12-11): one roamly_app_events row per publish, so a miss
+ *  is visible in data instead of console logs. */
+export type PackReadyAdvanceOutcome = {
+  destinationId: string;
+  packVersionId: string;
+  waitingCount: number;
+  advancedCount: number;
+  advancedTripIds: string[];
+  outcome: "advanced" | "no_waiting_trips" | "lookup_failed" | "make_claimable_failed" | "advance_failed";
+  error: string | null;
+};
+
 /** Dependencies of the pack-ready advance. Production uses the
  *  defaults (the Supabase trip lookup + the staged-generation
  *  seam); checks inject fakes. */
@@ -339,9 +352,17 @@ export type PackReadyAdvanceDeps = {
    *  pack. Production: the Supabase roamly_trips metadata query
    *  below. Checks inject a fake. */
   findWaitingTripIds?: (destinationId: string) => Promise<string[]>;
+  /** Make the waiting trips' generation jobs claimable NOW.
+   *  Production: pull next_attempt_at to now on their queued/waiting
+   *  jobs (see makeWaitingJobsClaimable). Checks inject a fake. */
+  makeClaimable?: (tripIds: string[]) => Promise<void>;
   /** Schedule a staged-generation advance for one trip. Production:
    *  scheduleStagedGenerationAdvance. Checks inject a fake. */
   scheduleAdvance?: (params: PackReadyAdvanceParams) => void | Promise<void>;
+  /** Record the attempt's outcome. Production: one
+   *  roamly_app_events row (pack_ready_advance). Checks inject a
+   *  fake. */
+  recordOutcome?: (outcome: PackReadyAdvanceOutcome) => Promise<void>;
 };
 
 /** Production trip lookup for the pack-ready push: the trips whose
@@ -382,6 +403,57 @@ async function defaultScheduleAdvance(params: PackReadyAdvanceParams): Promise<v
   });
 }
 
+/** Production make-claimable for the pack-ready push (2026-12-11,
+ *  Yongzhou daily test): pull next_attempt_at to now on the waiting
+ *  trips' queued/waiting generation jobs. The claim RPC
+ *  (roamly_claim_generation_job_by_trip) only claims jobs whose
+ *  next_attempt_at <= now(), and the pack-wait release stamps
+ *  next_attempt_at = release + 90 s — so without this write the
+ *  pack-ready wake claims nothing and the trip waits out the very
+ *  backoff the push exists to bypass (pack published 12:43:07Z,
+ *  outline ran 12:44:36Z on the poll cadence, generation 304 s >
+ *  the 300 s window). The wait's reason just published, so the
+ *  backoff has nothing left to protect. Only queued/waiting,
+ *  incomplete jobs move — a running job keeps its lease, a
+ *  completed job is never touched. Throws on a failed write so the
+ *  outcome record names it; the caller still schedules the wake
+ *  and the poll backstop still applies. */
+async function makeWaitingJobsClaimable(tripIds: string[]): Promise<void> {
+  const { createSupabaseAdminClient } = await import("@/lib/supabase/admin");
+  const admin = createSupabaseAdminClient();
+  if (!admin) throw new Error("supabase admin client unconfigured");
+  const { error } = await admin
+    .from("roamly_trip_generation_jobs")
+    .update({ next_attempt_at: new Date().toISOString() })
+    .in("trip_id", tripIds)
+    .in("status", ["queued", "waiting"])
+    .is("completed_at", null);
+  if (error) throw new Error(error.message);
+}
+
+/** Production outcome record for the pack-ready push (2026-12-11):
+ *  one roamly_app_events row per publish attempt, through the
+ *  existing recordAppEvent seam — the same store the
+ *  generation_wake_secret_missing record rides. A missing row for a
+ *  publish means the hook never ran; a row names exactly where the
+ *  advance stopped. Best-effort and never throws: diagnostics must
+ *  never break the publish or the advance it follows. */
+async function recordPackReadyAdvanceOutcome(outcome: PackReadyAdvanceOutcome): Promise<void> {
+  try {
+    const { createSupabaseAdminClient } = await import("@/lib/supabase/admin");
+    const admin = createSupabaseAdminClient();
+    if (!admin) return;
+    const { recordAppEvent } = await import("@/lib/roamly/events");
+    await recordAppEvent(admin, {
+      eventType: "pack_ready_advance",
+      path: "/api/cron/roamly-pack-refresh",
+      metadata: { ...outcome }
+    });
+  } catch {
+    /* best-effort diagnostics — never break the publish */
+  }
+}
+
 /**
  * PACK-READY PUSH (2026-12-02, slow-generation stall): advance the
  * trips waiting on a destination's pack the moment it publishes —
@@ -404,6 +476,14 @@ async function defaultScheduleAdvance(params: PackReadyAdvanceParams): Promise<v
  * pack-wait release) still applies, so a failed push can never
  * break the publish it follows. Each trip is advanced independently
  * — one failing advance never blocks the rest.
+ *
+ * Claimable first (2026-12-11, Yongzhou): scheduling the wake is
+ * not enough — the claim RPC gates on next_attempt_at, which the
+ * pack-wait release pushed 90 s out, so the wake claimed nothing
+ * and the outline ran on the poll cadence anyway (304 s total).
+ * The waiting jobs' next_attempt_at is pulled to now BEFORE any
+ * wake is scheduled. Every attempt records one outcome row
+ * (pack_ready_advance) so the next miss is visible in data.
  */
 export async function advanceTripsWaitingOnPack(
   destinationId: string,
@@ -411,17 +491,56 @@ export async function advanceTripsWaitingOnPack(
   deps: PackReadyAdvanceDeps = {}
 ): Promise<string[]> {
   const findWaitingTripIds = deps.findWaitingTripIds ?? findTripsWaitingOnPack;
+  const makeClaimable = deps.makeClaimable ?? makeWaitingJobsClaimable;
   const scheduleAdvance = deps.scheduleAdvance ?? defaultScheduleAdvance;
+  const recordOutcome = deps.recordOutcome ?? recordPackReadyAdvanceOutcome;
+  const record = async (outcome: PackReadyAdvanceOutcome): Promise<void> => {
+    try {
+      await recordOutcome(outcome);
+    } catch {
+      /* diagnostics never break the advance */
+    }
+  };
   let tripIds: string[];
   try {
     tripIds = await findWaitingTripIds(destinationId);
   } catch (err) {
-    console.warn(
-      `[packs] pack_ready advance lookup failed destination=${destinationId} error=${err instanceof Error ? err.message : String(err)}`
-    );
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`[packs] pack_ready advance lookup failed destination=${destinationId} error=${message}`);
+    await record({
+      destinationId,
+      packVersionId,
+      waitingCount: 0,
+      advancedCount: 0,
+      advancedTripIds: [],
+      outcome: "lookup_failed",
+      error: message
+    });
     return [];
   }
+  if (tripIds.length === 0) {
+    await record({
+      destinationId,
+      packVersionId,
+      waitingCount: 0,
+      advancedCount: 0,
+      advancedTripIds: [],
+      outcome: "no_waiting_trips",
+      error: null
+    });
+    return [];
+  }
+  let makeClaimableError: string | null = null;
+  try {
+    await makeClaimable(tripIds);
+  } catch (err) {
+    makeClaimableError = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[packs] pack_ready make-claimable failed destination=${destinationId} error=${makeClaimableError}`
+    );
+  }
   const advanced: string[] = [];
+  let advanceError: string | null = null;
   for (const tripId of tripIds) {
     try {
       await scheduleAdvance({
@@ -431,11 +550,25 @@ export async function advanceTripsWaitingOnPack(
       });
       advanced.push(tripId);
     } catch (err) {
+      advanceError = err instanceof Error ? err.message : String(err);
       console.warn(
-        `[packs] pack_ready advance failed trip=${tripId} destination=${destinationId} error=${err instanceof Error ? err.message : String(err)}`
+        `[packs] pack_ready advance failed trip=${tripId} destination=${destinationId} error=${advanceError}`
       );
     }
   }
+  await record({
+    destinationId,
+    packVersionId,
+    waitingCount: tripIds.length,
+    advancedCount: advanced.length,
+    advancedTripIds: advanced,
+    outcome: makeClaimableError
+      ? "make_claimable_failed"
+      : advanced.length === tripIds.length
+        ? "advanced"
+        : "advance_failed",
+    error: makeClaimableError ?? advanceError
+  });
   return advanced;
 }
 
