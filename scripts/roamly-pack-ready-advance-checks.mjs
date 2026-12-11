@@ -242,4 +242,126 @@ const collector = async () => ({ candidates: fakeCandidates(), provenance: TEST_
   eq(after.status, "done", "§D the build job completes with the default hook and no Supabase config");
 }
 
+/* ---------------- §E — the advance must be claimable (Yongzhou 2026-12-11) ----------------
+ *
+ * The Dec 11 daily test (Yongzhou, trip 2098e8d9) proved the push
+ * alone is not enough: the pack published 12:43:07Z, the outline
+ * still only ran at 12:44:36Z — the 90 s poll cadence. The claim
+ * RPC (roamly_claim_generation_job_by_trip) only claims queued/
+ * waiting jobs whose next_attempt_at <= now(), and the pack-wait
+ * release stamps next_attempt_at = release + 90 s. So a pack-ready
+ * wake inside that window claims NOTHING: the push was defeated by
+ * the very backoff it exists to bypass. The advance must first make
+ * the waiting trips' jobs claimable (next_attempt_at pulled to now —
+ * the wait's reason just published), THEN schedule the wake, and it
+ * must record the outcome in roamly_app_events so the next miss is
+ * visible in data, not console logs. */
+{
+  const order = [];
+  const outcomes = [];
+  const advanced = await advanceTripsWaitingOnPack("dst-e", "pv-5", {
+    findWaitingTripIds: async () => ["trip-e1", "trip-e2"],
+    makeClaimable: async (tripIds) => {
+      order.push(`makeClaimable:${tripIds.join(",")}`);
+    },
+    scheduleAdvance: (params) => {
+      order.push(`schedule:${params.tripId}`);
+    },
+    recordOutcome: async (outcome) => {
+      outcomes.push(clone(outcome));
+    }
+  });
+  eq(advanced, ["trip-e1", "trip-e2"], "§E both waiting trips advance");
+  eq(
+    order,
+    ["makeClaimable:trip-e1,trip-e2", "schedule:trip-e1", "schedule:trip-e2"],
+    "§E jobs are made claimable BEFORE any wake is scheduled (claim RPC gates on next_attempt_at)"
+  );
+  eq(outcomes.length, 1, "§E exactly one outcome is recorded");
+  eq(outcomes[0].destinationId, "dst-e", "§E the outcome names the destination");
+  eq(outcomes[0].packVersionId, "pv-5", "§E the outcome names the pack version");
+  eq(outcomes[0].waitingCount, 2, "§E the outcome counts the waiting trips");
+  eq(outcomes[0].advancedCount, 2, "§E the outcome counts the advanced trips");
+  eq(outcomes[0].outcome, "advanced", "§E the outcome verdict is advanced");
+}
+
+/* ---------------- §E2 — make-claimable failure is recorded, never fatal ---------------- */
+{
+  const scheduled = [];
+  const outcomes = [];
+  const advanced = await advanceTripsWaitingOnPack("dst-e2", "pv-6", {
+    findWaitingTripIds: async () => ["trip-e3"],
+    makeClaimable: async () => {
+      throw new Error("update blew up");
+    },
+    scheduleAdvance: (params) => {
+      scheduled.push(params.tripId);
+    },
+    recordOutcome: async (outcome) => {
+      outcomes.push(clone(outcome));
+    }
+  });
+  eq(advanced, ["trip-e3"], "§E2 the wake is still scheduled when make-claimable fails (poll backstop intact)");
+  eq(scheduled, ["trip-e3"], "§E2 exactly one wake scheduled");
+  eq(outcomes.length, 1, "§E2 exactly one outcome is recorded");
+  eq(outcomes[0].outcome, "make_claimable_failed", "§E2 the outcome verdict names the failure");
+  ok(String(outcomes[0].error || "").includes("update blew up"), "§E2 the outcome carries the failure reason");
+}
+
+/* ---------------- §E3 — lookup failure is recorded ---------------- */
+{
+  const outcomes = [];
+  const advanced = await advanceTripsWaitingOnPack("dst-e3", "pv-7", {
+    findWaitingTripIds: async () => {
+      throw new Error("supabase blew up");
+    },
+    makeClaimable: async () => {
+      throw new Error("must never be called");
+    },
+    scheduleAdvance: () => {
+      throw new Error("must never be called");
+    },
+    recordOutcome: async (outcome) => {
+      outcomes.push(clone(outcome));
+    }
+  });
+  eq(advanced, [], "§E3 a failing lookup advances nobody");
+  eq(outcomes.length, 1, "§E3 exactly one outcome is recorded");
+  eq(outcomes[0].outcome, "lookup_failed", "§E3 the outcome verdict names the lookup failure");
+  ok(String(outcomes[0].error || "").includes("supabase blew up"), "§E3 the outcome carries the failure reason");
+}
+
+/* ---------------- §E4 — no waiting trips: no claimable write, outcome still recorded ---------------- */
+{
+  const outcomes = [];
+  let makeClaimableCalls = 0;
+  const advanced = await advanceTripsWaitingOnPack("dst-e4", "pv-8", {
+    findWaitingTripIds: async () => [],
+    makeClaimable: async () => {
+      makeClaimableCalls += 1;
+    },
+    scheduleAdvance: () => {
+      throw new Error("must never be called");
+    },
+    recordOutcome: async (outcome) => {
+      outcomes.push(clone(outcome));
+    }
+  });
+  eq(advanced, [], "§E4 nobody advances when nothing waits");
+  eq(makeClaimableCalls, 0, "§E4 no claimable write when nothing waits");
+  eq(outcomes.length, 1, "§E4 exactly one outcome is recorded (a missing row means the hook never ran)");
+  eq(outcomes[0].outcome, "no_waiting_trips", "§E4 the outcome verdict is no_waiting_trips");
+  eq(outcomes[0].waitingCount, 0, "§E4 the outcome counts zero waiting trips");
+}
+
+/* ---------------- §E5 — source contract: production defaults clear the backoff + record ---------------- */
+{
+  const root = path.resolve(new URL("..", import.meta.url).pathname);
+  const source = fs.readFileSync(path.join(root, "lib/roamly/engine/packs/builder.ts"), "utf8");
+  ok(source.includes("next_attempt_at"), "§E5 the production make-claimable clears next_attempt_at");
+  ok(source.includes("roamly_trip_generation_jobs"), "§E5 the production make-claimable targets the generation jobs table");
+  ok(source.includes("pack_ready_advance"), "§E5 the outcome is recorded under the pack_ready_advance event type");
+  ok(source.includes("recordAppEvent"), "§E5 the outcome rides the existing roamly_app_events seam");
+}
+
 console.log(`pack-ready-advance checks: ${count} assertions passed`);
