@@ -188,6 +188,12 @@ const MUST_SEE_HEAD_KINDS: Record<string, string> = {
   gondola: "gondola"
 };
 
+/** Activity head nouns: they name HOW a place is experienced, not a
+ *  kind of place a candidate can be. A walk/tour OF a named place is
+ *  fulfilled by being at that place — its record need not (and
+ *  usually does not) carry "walk"/"tour" in its name. */
+const MUST_SEE_ACTIVITY_NOUNS: ReadonlySet<string> = new Set(["walk", "tour"]);
+
 export interface MustSeeRequirement {
   /** Head nouns a satisfying candidate's NAME must contain (any). */
   patterns: string[];
@@ -253,6 +259,24 @@ export function mustSeeRequirement(label: string): MustSeeRequirement {
     if (!raw || /^[A-Z]/.test(raw)) continue; // proper noun = context
     const w = raw.toLowerCase();
     if (MUST_SEE_HEAD_NOUNS.has(w) && !headNouns.includes(w)) headNouns.push(w);
+  }
+  if (headNouns.length && headNouns.every((w) => MUST_SEE_ACTIVITY_NOUNS.has(w))) {
+    // Activity-at-a-named-place ask (Porto, 2026-12-11): "a slow
+    // walk along the Ribeira riverside" carried ONLY the activity
+    // noun "walk", so the requirement was [walk] and the proper
+    // name was discarded as context. The solver adds required
+    // patterns to its needles, so any candidate naming a walk
+    // ("Walking is Measuring") satisfied the ask and shipped as a
+    // must-do, while a Ribeira-named place without "walk" in its
+    // name was rejected as related-only — Ribeira vanished with no
+    // honest gap. Unlike a typed experience (the gondola up
+    // Sulphur Mountain, where the mountain's station must not
+    // stand in for the ride), a walk/tour at a named place IS the
+    // place: anchor on its name, like the pure named-place ask
+    // below. No proper name ("a riverside walk") keeps the
+    // activity nouns as the requirement, unchanged.
+    const anchors = properNounAnchors(label);
+    if (anchors.length) return { patterns: anchors, kinds: [], nameAnchor: true };
   }
   const typed = headNouns.filter((w) => MUST_SEE_HEAD_KINDS[w]);
   const patterns = typed.length ? typed : headNouns;

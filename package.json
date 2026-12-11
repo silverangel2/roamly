@@ -211,6 +211,7 @@
     "test:europe-findings": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs --import ./scripts/roamly-test-server-only-register.mjs scripts/roamly-europe-findings-checks.mjs",
     "test:rome-landmark": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs --import ./scripts/roamly-test-server-only-register.mjs scripts/roamly-rome-landmark-checks.mjs",
     "test:pack-read-perf": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs --import ./scripts/roamly-test-server-only-register.mjs scripts/roamly-pack-read-perf-checks.mjs",
+    "test:ribeira-mustsee": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs --import ./scripts/roamly-test-server-only-register.mjs scripts/roamly-ribeira-mustsee-checks.mjs",
     "test:pack-ready-advance": "node --experimental-strip-types --import ./scripts/roamly-phase5-test-register.mjs scripts/roamly-pack-ready-advance-checks.mjs",
     "test:solver-starvation": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs scripts/roamly-solver-starvation-checks.mjs",
     "test:kkday-dead-link": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs scripts/roamly-kkday-dead-link-checks.mjs",
