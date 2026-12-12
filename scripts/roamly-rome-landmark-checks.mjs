@@ -387,19 +387,20 @@ function solve(request) {
     plan.days.some((d) => d.items.some((i) => i.key === ms1.itemKey)),
     "B3: the Colosseum record is scheduled into a day of the plan"
   );
-  // The walk ask: Rome is inland — no harbour exists in its
-  // data, and the only "Riverside" record is a music venue whose
-  // name is a word-match the requirement gate refuses. What the
-  // full pack restores is the engine's standing kind semantics:
-  // a real walking-tours record names the asked kind ("walk")
-  // and satisfies it. (The harbour/riverside qualifier itself
-  // matches no Rome place — reported as such in the fix report;
-  // this suite pins only that the satisfaction is a real,
-  // requirement-passing record, never an invented place.)
+  // The walk ask: Rome is inland — no waterside infrastructure
+  // exists in its data, and the only "Riverside" record is a music
+  // venue whose name is a word-match the requirement gate refuses.
   const ms2 = plan.mustSeeResults.find((r) => r.label === "a riverside or harbour walk in the morning");
   ok(ms2 !== undefined, "B4: the walk must-see was derived from the request");
-  eq(ms2.status, "scheduled", "B4: the walk ask is satisfied by a real record once the pack is whole");
-  eq(ms2.item, "About Rome - Best walking tours with Micaela", "B4: the walk lands on the real walking-tours record");
+  // Intent changed 2026-12-12 (Brussels riverside-scene fix): the
+  // waterside scene requirement is infrastructure-named places
+  // only; inland Rome has none, and neither the music venue named
+  // "Riverside" nor the walking-tours record may stand in for it.
+  // The ask is honestly unmet and named. See
+  // roamly-riverside-scene-checks.
+  eq(ms2.status, "unmet", "B4: inland, the riverside scene ask is honestly unmet, never substituted");
+  ok(ms2.item !== "Riverside" && ms2.item !== "About Rome - Best walking tours with Micaela",
+    "B4: neither name-trading record satisfies the riverside scene ask");
 }
 
 {
