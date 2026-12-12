@@ -13,10 +13,6 @@
       "schedule": "*/15 * * * *"
     },
     {
-      "path": "/api/cron/roamly-social-autopost",
-      "schedule": "17 13 * * *"
-    },
-    {
       "path": "/api/cron/roamly-itinerary-generation",
       "schedule": "*/5 * * * *"
     },
