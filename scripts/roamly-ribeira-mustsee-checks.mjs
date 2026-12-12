@@ -144,9 +144,13 @@ function solvePorto(pack, mustSees) {
 
 /* ---- non-regression: every other requirement shape unchanged ---- */
 {
-  // No proper name: the activity/kind nouns are still the ask.
-  eq(mustSeeRequirement("a riverside or harbour walk in the morning").patterns.join(","), "harbour,walk",
-    "an unnamed riverside walk keeps its head nouns");
+  // No proper name: a waterside scene ask (Brussels, 2026-12-12 —
+  // this pin previously expected [harbour,walk], the exact shape
+  // that dropped "riverside", kept the walk thief pattern, and
+  // rejected Brussels' canal quays; see roamly-riverside-scene-checks).
+  eq(mustSeeRequirement("a riverside or harbour walk in the morning").patterns.join(","),
+    "harbour,harbor,canal,quay,quai",
+    "an unnamed riverside walk is a waterside scene requirement, never the activity noun");
   eq(mustSeeRequirement("a walking tour").patterns.join(","), "tour",
     "an unnamed walking tour keeps its head noun");
   // Typed experience/kind nouns still govern over proper context

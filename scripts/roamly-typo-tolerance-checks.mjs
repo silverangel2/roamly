@@ -188,8 +188,12 @@ function solveRome(pack, request) {
     "C2 the Colosseum record is scheduled into a day of the plan"
   );
   const walk = plan.mustSeeResults.find((r) => /harbour walk/.test(r.label));
-  eq(walk.status, "scheduled", "C3 the walk ask is untouched by the fuzzy tier — kind semantics as before");
-  eq(walk.item, "About Rome - Best walking tours with Micaela", "C3 the walk still lands on the real walking-tours record");
+  // Intent changed 2026-12-12 (Brussels riverside-scene fix): the
+  // waterside scene ask is honestly unmet inland — untouched by
+  // the fuzzy tier, and no name-trading record stands in for it.
+  eq(walk.status, "unmet", "C3 the riverside scene ask is honestly unmet, untouched by the fuzzy tier");
+  ok(walk.item !== "Riverside" && walk.item !== "About Rome - Best walking tours with Micaela",
+    "C3 neither name-trading record satisfies the riverside scene ask");
 }
 
 {

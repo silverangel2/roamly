@@ -172,8 +172,37 @@ const MUST_SEE_HEAD_NOUNS: ReadonlySet<string> = new Set([
   "tower", "harbour", "harbor", "trail", "springs", "gondola", "marketplace",
   "river", "winery", "brewery", "distillery", "library", "stadium", "mosque",
   "temple", "church", "funicular", "tram", "cruise", "boat", "kayak", "canoe",
-  "train"
+  "train", "riverside", "waterfront", "lakeside", "seaside", "canal", "quay",
+  "quai"
 ]);
+
+/** Waterside scene nouns (2026-12-12, Brussels daily test; same
+ *  wording family as Dublin 2026-12-09): "a riverside or harbour
+ *  walk in the morning" names a SCENE, not a proper name and not a
+ *  kind. Before this, "riverside" was not a head noun at all, so
+ *  the requirement derived as [harbour, walk] — the activity noun
+ *  stayed as a satisfying pattern (the Porto thief shape) and no
+ *  waterside synonym could satisfy, so Brussels' real canal quays
+ *  ("Quai des Péniches") were rejected as related-only and the ask
+ *  went to an honest gap despite waterside places existing in the
+ *  data. The traveller's own "or" states the law: a waterside
+ *  scene ask is fulfilled by a candidate naming waterside
+ *  INFRASTRUCTURE (harbour/canal/quay/quai — physical structures
+ *  on the water). The scene adjectives themselves (riverside,
+ *  waterfront, lakeside, seaside, river) deliberately never become
+ *  candidate patterns: they are venue-name words — Rome's pack
+ *  carries a music venue literally named "Riverside", and
+ *  scheduling it as a morning riverside walk would be the same
+ *  name-trading substitution the requirement exists to refuse.
+ *  Where no waterside infrastructure exists in the data, the ask
+ *  stays honestly unmet and named. */
+const MUST_SEE_WATERSIDE_NOUNS: ReadonlySet<string> = new Set([
+  "riverside", "harbour", "harbor", "river", "canal", "quay", "quai",
+  "waterfront", "lakeside", "seaside"
+]);
+const MUST_SEE_WATERSIDE_PATTERNS: readonly string[] = [
+  "harbour", "harbor", "canal", "quay", "quai"
+];
 
 /** Head-noun -> solver kind, for the nouns whose kind the engine
  *  already speaks (plus gondola, whose candidates — when the data
@@ -260,7 +289,11 @@ export function mustSeeRequirement(label: string): MustSeeRequirement {
     const w = raw.toLowerCase();
     if (MUST_SEE_HEAD_NOUNS.has(w) && !headNouns.includes(w)) headNouns.push(w);
   }
-  if (headNouns.length && headNouns.every((w) => MUST_SEE_ACTIVITY_NOUNS.has(w))) {
+  if (
+    headNouns.length &&
+    headNouns.some((w) => MUST_SEE_ACTIVITY_NOUNS.has(w)) &&
+    headNouns.every((w) => MUST_SEE_ACTIVITY_NOUNS.has(w) || MUST_SEE_WATERSIDE_NOUNS.has(w))
+  ) {
     // Activity-at-a-named-place ask (Porto, 2026-12-11): "a slow
     // walk along the Ribeira riverside" carried ONLY the activity
     // noun "walk", so the requirement was [walk] and the proper
@@ -279,7 +312,26 @@ export function mustSeeRequirement(label: string): MustSeeRequirement {
     if (anchors.length) return { patterns: anchors, kinds: [], nameAnchor: true };
   }
   const typed = headNouns.filter((w) => MUST_SEE_HEAD_KINDS[w]);
-  const patterns = typed.length ? typed : headNouns;
+  // Activity nouns name HOW a place is experienced, never WHAT was
+  // asked for: when any non-activity head noun is present, walk/tour
+  // drop out of the requirement instead of satisfying it on their
+  // own (Brussels 2026-12-12: [harbour, walk] let any walk-named
+  // candidate stand in for a riverside scene; the typed modifier
+  // rule above already did this for kind nouns). A bare activity
+  // ask ("a morning walk") and the named-place anchor above are
+  // unchanged. A waterside scene noun expands to its synonym set:
+  // the traveller asked for the scene ("riverside or harbour"), so
+  // a canal/quay/river-named place is that scene, not a related
+  // attraction. Typed kinds still govern over scene modifiers
+  // ("one harbour ferry ride" asks for the ferry).
+  const scene = headNouns.filter((w) => !MUST_SEE_ACTIVITY_NOUNS.has(w));
+  const patterns = typed.length
+    ? typed
+    : scene.some((w) => MUST_SEE_WATERSIDE_NOUNS.has(w))
+      ? [...MUST_SEE_WATERSIDE_PATTERNS]
+      : scene.length
+        ? scene
+        : headNouns;
   const kinds = [...new Set(patterns.map((p) => MUST_SEE_HEAD_KINDS[p]).filter(Boolean))];
   if (!patterns.length) {
     // Pure named-place ask (Europe test, 2026-11-08): the label
