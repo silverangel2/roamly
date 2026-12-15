@@ -204,6 +204,31 @@ const MUST_SEE_WATERSIDE_PATTERNS: readonly string[] = [
   "harbour", "harbor", "canal", "quay", "quai"
 ];
 
+/** Historic-core scene phrases (2026-12-14, Ottawa daily test):
+ *  "a slow walk through the old town" names a SCENE the same way
+ *  the waterside ask does, but neither "old" nor "town" is a head
+ *  noun, so the requirement derived as [walk] alone and Ottawa's
+ *  "Mackay Walk" silently satisfied it as a must-do — the Porto
+ *  thief shape again, with no honest gap named. Ottawa's pack
+ *  carries no old-town-named place (Byward Market is the historic
+ *  core, but its name does not say so), so the honest outcome
+ *  there is a named unmet. A historic-core ask is fulfilled by a
+ *  candidate naming one: "old town" itself or its standing
+ *  foreign equivalents, which is how the districts are actually
+ *  named in the place data (Altstadt, vieille ville, casco
+ *  antiguo, centro histórico, cidade velha, stare miasto, città
+ *  vecchia — patterns are diacritic-folded by normText at match
+ *  time, like every other pattern). City-specific historic-core
+ *  names (Byward, Intramuros) deliberately never become patterns:
+ *  they are one city's name, not the scene, and a named-place ask
+ *  for them already anchors on the name itself. */
+const MUST_SEE_HISTORIC_CORE_PATTERNS: readonly string[] = [
+  "old town", "oldtown", "historic district", "historic quarter",
+  "historic centre", "historic center", "altstadt", "vieille ville",
+  "casco antiguo", "centro historico", "cidade velha", "stare miasto",
+  "citta vecchia"
+];
+
 /** Head-noun -> solver kind, for the nouns whose kind the engine
  *  already speaks (plus gondola, whose candidates — when the data
  *  carries the ride at all — are typed for the lift itself). */
@@ -325,13 +350,28 @@ export function mustSeeRequirement(label: string): MustSeeRequirement {
   // attraction. Typed kinds still govern over scene modifiers
   // ("one harbour ferry ride" asks for the ferry).
   const scene = headNouns.filter((w) => !MUST_SEE_ACTIVITY_NOUNS.has(w));
+  // A historic-core phrase ("the old town", "the historic
+  // district") is a scene ask even when no head noun names it:
+  // without this the requirement fell back to the activity noun
+  // alone and any walk-named candidate satisfied it (Ottawa
+  // 2026-12-14, "Mackay Walk"). Typed kinds still govern ("a
+  // museum in the old town" asks for the museum); a label naming
+  // both scenes may be fulfilled by either.
+  const historicCore = MUST_SEE_HISTORIC_CORE_PATTERNS.some((p) =>
+    normText(label).includes(p)
+  );
+  const waterside = scene.some((w) => MUST_SEE_WATERSIDE_NOUNS.has(w));
   const patterns = typed.length
     ? typed
-    : scene.some((w) => MUST_SEE_WATERSIDE_NOUNS.has(w))
-      ? [...MUST_SEE_WATERSIDE_PATTERNS]
-      : scene.length
-        ? scene
-        : headNouns;
+    : waterside && historicCore
+      ? [...MUST_SEE_WATERSIDE_PATTERNS, ...MUST_SEE_HISTORIC_CORE_PATTERNS]
+      : waterside
+        ? [...MUST_SEE_WATERSIDE_PATTERNS]
+        : historicCore
+          ? [...MUST_SEE_HISTORIC_CORE_PATTERNS, ...scene]
+          : scene.length
+            ? scene
+            : headNouns;
   const kinds = [...new Set(patterns.map((p) => MUST_SEE_HEAD_KINDS[p]).filter(Boolean))];
   if (!patterns.length) {
     // Pure named-place ask (Europe test, 2026-11-08): the label
