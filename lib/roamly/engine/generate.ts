@@ -99,6 +99,8 @@ import {
   buildAutoRegistration,
   geocodeSourceRef,
   liveGeocoder,
+  normalizePlaceNameForMatch,
+  placeNameMatchesRequest,
   resolveTimeZoneForCoords,
   type GeocodeOutcome
 } from "@/lib/roamly/engine/geocode";
@@ -1606,18 +1608,24 @@ async function assemblePinnedPackForTrip(
   return { pack: assembled.pack, versionId: assembled.version.dto.packVersionId, parts: assembled };
 }
 
-function normalizedPlaceName(value: string) {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-}
-
 export async function resolveDestinationId(deps: EngineAdvanceDeps, payload: TripPlannerPayload): Promise<string> {
   const destinations = await deps.packStore.listDestinations();
   const wanted = [payload.destinationCity, payload.destination]
-    .map((v) => normalizedPlaceName(getString(v)))
+    .map((v) => getString(v).trim())
     .filter(Boolean);
+  // Identity match, not substring (2026-12-13 wrong-city): the
+  // old w.includes(name) let "York" resolve to a registered
+  // "New York" by list order. placeNameMatchesRequest is
+  // token-prefix either way ("Laoag City" ~ "Laoag"), so real
+  // variants still resolve and different places never steal.
+  // Exact matches win over prefix matches regardless of order.
   for (const dest of destinations) {
-    const name = normalizedPlaceName(dest.displayName);
-    if (wanted.some((w) => w === name || w.includes(name) || name.includes(w))) return dest.destinationId;
+    if (wanted.some((w) => normalizePlaceNameForMatch(w) === normalizePlaceNameForMatch(dest.displayName))) {
+      return dest.destinationId;
+    }
+  }
+  for (const dest of destinations) {
+    if (wanted.some((w) => placeNameMatchesRequest(w, dest.displayName))) return dest.destinationId;
   }
   return autoRegisterDestination(deps, payload);
 }
