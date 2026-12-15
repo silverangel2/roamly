@@ -99,6 +99,65 @@ function canonicalNameOf(result: NominatimResult): string {
   );
 }
 
+/** Name identity for geocode candidates (2026-12-13, Zamboanga
+ *  daily test): the traveller asked for Zamboanga and got an
+ *  all-Laoag itinerary, because Photon's rank 0 for "Zamboanga"
+ *  is a village NAMED Zamboanga inside Laoag — the mapping puts
+ *  the containing city in address.city, canonicalNameOf prefers
+ *  it, and the candidate's identity silently became "Laoag"
+ *  while the real Zamboanga City sat at rank 3. A candidate
+ *  whose canonical name does not match the requested name is a
+ *  different place, however the geocoder ranked it. Matching is
+ *  token-prefix either way ("Zamboanga" ~ "Zamboanga City",
+ *  "Quebec City" ~ "Québec") with diacritics folded, plus a
+ *  bounded typo allowance for single long names so Photon's
+ *  typo tolerance survives. No match anywhere is honest
+ *  not_found — never a substituted city. */
+export function normalizePlaceNameForMatch(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function editDistance(a: string, b: string): number {
+  const rows = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j += 1) rows[0][j] = j;
+  for (let i = 1; i <= a.length; i += 1) {
+    for (let j = 1; j <= b.length; j += 1) {
+      rows[i][j] = Math.min(
+        rows[i - 1][j] + 1,
+        rows[i][j - 1] + 1,
+        rows[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+    }
+  }
+  return rows[a.length][b.length];
+}
+
+export function placeNameMatchesRequest(requested: string, canonical: string): boolean {
+  const want = normalizePlaceNameForMatch(requested);
+  const got = normalizePlaceNameForMatch(canonical);
+  if (!want || !got) return false;
+  if (want === got) return true;
+  const wantTokens = want.split(" ");
+  const gotTokens = got.split(" ");
+  const prefixOf = (short: string[], long: string[]) =>
+    short.length <= long.length && short.every((token, i) => token === long[i]);
+  if (prefixOf(wantTokens, gotTokens) || prefixOf(gotTokens, wantTokens)) return true;
+  // Typo allowance: a single-token request against the
+  // canonical's first token, both long enough that a two-edit
+  // neighbour is still the same place ("Zambonga" ~ "Zamboanga
+  // City"), never a different short name ("York" !~ "New York"
+  // compares against "new"; "Laoag" !~ "Zamboanga" by distance).
+  if (wantTokens.length === 1 && want.length >= 6 && gotTokens[0].length >= 6) {
+    return editDistance(want, gotTokens[0]) <= 2;
+  }
+  return false;
+}
+
 function countryOf(result: NominatimResult): string {
   const a = result.address || {};
   if (a.country) return a.country;
@@ -108,8 +167,12 @@ function countryOf(result: NominatimResult): string {
 
 /** Classify raw Nominatim results into the outcome the outline
  *  acts on. Cross-country near-ties are ambiguity; everything
- *  else takes the geocoder's top-ranked real place. */
-export function classifyGeocodeResults(results: NominatimResult[]): GeocodeOutcome {
+ *  else takes the geocoder's top-ranked real place. When the
+ *  requested name is known, candidates whose canonical identity
+ *  does not match it are a different place and are skipped
+ *  before ranking (2026-12-13 Zamboanga→Laoag) — an empty field
+ *  after that filter is honest not_found. */
+export function classifyGeocodeResults(results: NominatimResult[], requestedName?: string): GeocodeOutcome {
   const usable = results.filter((r) => {
     const category = r.category ?? r.class;
     return (
@@ -117,7 +180,8 @@ export function classifyGeocodeResults(results: NominatimResult[]): GeocodeOutco
       Number.isFinite(Number(r.lon)) &&
       (category === "place" || category === "boundary") &&
       canonicalNameOf(r).length > 0 &&
-      countryOf(r).length > 0
+      countryOf(r).length > 0 &&
+      (!requestedName || placeNameMatchesRequest(requestedName, canonicalNameOf(r)))
     );
   });
   usable.sort((x, y) => (y.importance ?? 0) - (x.importance ?? 0));
@@ -176,7 +240,7 @@ export async function geocodePlaceWithNominatim(
     if (!res.ok) return { kind: "unavailable", reason: `Nominatim answered HTTP ${res.status}` };
     const parsed = JSON.parse(await res.text()) as NominatimResult[];
     if (!Array.isArray(parsed)) return { kind: "unavailable", reason: "Nominatim returned an unexpected payload" };
-    return classifyGeocodeResults(parsed);
+    return classifyGeocodeResults(parsed, name);
   } catch (err) {
     return { kind: "unavailable", reason: err instanceof Error ? err.message : String(err) };
   } finally {
@@ -267,7 +331,7 @@ export async function geocodePlaceWithPhoton(
     const row = photonFeatureToNominatimShape(feature as never, i);
     if (row) mapped.push(row);
   });
-  const outcome = classifyGeocodeResults(mapped);
+  const outcome = classifyGeocodeResults(mapped, name);
   if (outcome.kind === "found") {
     outcome.place.source = PHOTON_SOURCE;
   }
