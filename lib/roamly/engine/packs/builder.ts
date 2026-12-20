@@ -831,6 +831,67 @@ export function packGateVerdict(counts: { sights: number; total: number }): stri
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* Destination readiness tiers (quality plan Phase 1, 2026-12-20)      */
+/* ------------------------------------------------------------------ */
+
+/** Readiness tier from the ready pack's counts. Thresholds from the
+ *  2026-12-20 ready-pack distribution (61 packs, median 297):
+ *  A = proven (sell freely), B = sell with honest gaps, C = do not
+ *  sell yet (thin pack or no pack — the customer sees a
+ *  still-building state + waitlist, a rebuild is enqueued).
+ *  Sights mirror packCounts (SIGHT_KINDS + EXCURSION_KINDS).
+ *  Age >30d caps at B until refreshed — it never demotes to C and
+ *  never blocks a sale by itself (I4: stale serves; the Tier C
+ *  refusal is a sell-boundary carve-out only, serving reads are
+ *  unchanged). */
+export type DestinationTier = "A" | "B" | "C";
+
+export const TIER_A_MIN_CANDIDATES = 200;
+export const TIER_A_MIN_FOOD = 10;
+export const TIER_A_MIN_SIGHTS = 30;
+export const TIER_A_MIN_STAY = 5;
+export const TIER_B_MIN_CANDIDATES = 30;
+export const TIER_B_MIN_SIGHTS = 8;
+export const TIER_A_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+export function destinationTier(
+  counts: { candidates: number; byKind: Record<string, number> } | null,
+  builtAt: string | null,
+  now: Date = new Date()
+): DestinationTier {
+  if (!counts) return "C";
+  const byKind = counts.byKind ?? {};
+  const sights = [...SIGHT_KINDS, ...EXCURSION_KINDS].reduce(
+    (sum, kind) => sum + (byKind[kind] ?? 0),
+    0
+  );
+  const isA =
+    counts.candidates >= TIER_A_MIN_CANDIDATES &&
+    (byKind.food ?? 0) >= TIER_A_MIN_FOOD &&
+    sights >= TIER_A_MIN_SIGHTS &&
+    (byKind.stay ?? 0) >= TIER_A_MIN_STAY;
+  if (isA) {
+    const builtMs = builtAt ? new Date(builtAt).getTime() : 0;
+    return now.getTime() - builtMs > TIER_A_MAX_AGE_MS ? "B" : "A";
+  }
+  if (counts.candidates >= TIER_B_MIN_CANDIDATES && sights >= TIER_B_MIN_SIGHTS) return "B";
+  return "C";
+}
+
+/** The sell/generate boundary decision. Tier C is refused for
+ *  customers; QA/tester accounts bypass so the daily frontier test
+ *  keeps hunting thin destinations. A/B always allow. */
+export function sellBoundaryTierDecision(
+  tier: DestinationTier,
+  options: { qaTester: boolean }
+): { allow: true } | { allow: false; error: "DESTINATION_STILL_BUILDING" } {
+  if (tier === "C" && !options.qaTester) {
+    return { allow: false, error: "DESTINATION_STILL_BUILDING" };
+  }
+  return { allow: true };
+}
+
 /** Merge two candidate sets: existing rows win; an incoming row
  *  is dropped when its candidateKey already exists or it is the
  *  same named place at the same spot (the collectors' dedupe

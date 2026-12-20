@@ -10,10 +10,16 @@ import {
 import {
   buildEngineRuntimeDeps,
   prepareEngineGenerationContext,
+  resolveDestinationId,
   startEngineGeneration,
   zeroEngineFlagEnabled,
   ZERO_ENGINE_GENERATION_VERSION
 } from "@/lib/roamly/engine/generate";
+import {
+  destinationTier,
+  readServingPack,
+  sellBoundaryTierDecision
+} from "@/lib/roamly/engine/packs/builder";
 import { normalizeLocale } from "@/lib/i18n";
 import { getRequestLocale } from "@/lib/i18n-server";
 import {
@@ -607,6 +613,90 @@ async function finalizeItinerary(params: {
   }
 
   const access = getRoamlyAccessForUser(params.userEmail);
+
+  // Quality plan Phase 1 (2026-12-20): destination readiness tiers at
+  // the sell/generate boundary, BEFORE the billing gate so a refused
+  // destination never consumes a free itinerary or a paid unlock.
+  // Tier C (thin pack or no pack) is not sold: the traveller sees a
+  // still-building state, the waitlist capture records their email,
+  // and readServingPack has already enqueued the rebuild — Tier C is
+  // a queue, not a wall. Tier A/B are unchanged. QA/tester accounts
+  // bypass so the daily frontier test keeps hunting thin cities.
+  // Existing generated/paid trips are untouched (this guards only
+  // generation START). I4 carve-out is sell-boundary only; serving
+  // reads still stale-while-revalidate. A tier-check failure (deps
+  // unavailable, geocoder outage) fails OPEN to the existing path —
+  // blocking every generation on a tier lookup would be worse than
+  // the thin trip it prevents; the failure is logged.
+  const tierDeps = buildEngineRuntimeDeps(params.supabase);
+  if (tierDeps && !access.hasQaAccess) {
+    try {
+      const stops =
+        payload.tripType === "multi_city" && payload.destinationStops?.length
+          ? payload.destinationStops.map((place) => ({
+              ...payload,
+              destination: place.value,
+              destinationCity: place.city || place.value,
+              destinationCountry: place.country || payload.destinationCountry
+            }))
+          : [payload];
+      for (const stopPayload of stops) {
+        const destinationId = await resolveDestinationId(tierDeps, stopPayload);
+        const serving = await readServingPack(tierDeps.packStore, destinationId);
+        const tier =
+          serving.state === "ready" && serving.pack
+            ? destinationTier(serving.pack.dto.counts, serving.pack.dto.builtAt)
+            : destinationTier(null, null);
+        const decision = sellBoundaryTierDecision(tier, { qaTester: false });
+        if (!decision.allow) {
+          const destinationName =
+            stopPayload.destinationCity || stopPayload.destination || "this destination";
+          await recordAppEvent(params.supabase, {
+            userId: params.userId,
+            eventType: "destination_waitlist",
+            metadata: {
+              tripId: params.tripId,
+              destination: destinationName,
+              destinationId,
+              tier,
+              email: params.userEmail || null
+            }
+          });
+          logGenerationDiagnostic("generation_tier_blocked", {
+            requestId: params.requestId,
+            route: "/api/trips/generate",
+            tripId: params.tripId,
+            supabaseHost: getPublicSupabaseHost(),
+            status: 409,
+            errorCode: decision.error
+          });
+          return NextResponse.json(
+            {
+              ok: false,
+              error: decision.error,
+              tier,
+              waitlist: true,
+              message:
+                `We're still building ${destinationName} — our place data there isn't ` +
+                `good enough yet to plan a trip we'd charge for. Nothing has been charged. ` +
+                `We've added you to the waitlist and will email you when it's ready.`
+            },
+            { status: 409 }
+          );
+        }
+      }
+    } catch (tierError) {
+      logGenerationDiagnostic("generation_tier_check_failed_open", {
+        requestId: params.requestId,
+        route: "/api/trips/generate",
+        tripId: params.tripId,
+        supabaseHost: getPublicSupabaseHost(),
+        status: 0,
+        errorCode: tierError instanceof Error ? tierError.message : "TIER_CHECK_FAILED"
+      });
+    }
+  }
+
   const canGenerate = await canGenerateFinalItinerary(params.supabase, params.userId, params.tripId, params.userEmail);
 
   if (!canGenerate.ok) {
