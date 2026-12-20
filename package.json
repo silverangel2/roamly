@@ -310,7 +310,8 @@
     "test:boardui-guest": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs scripts/roamly-boardui-guest-checks.mjs",
     "test:boardui-finish": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs --import ./scripts/roamly-test-server-only-register.mjs scripts/roamly-boardui-finish-checks.mjs",
     "test:free-translation": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs scripts/roamly-free-translation-checks.mjs",
-    "test:pack-gate": "node --experimental-strip-types --import ./scripts/roamly-phase5-test-register.mjs scripts/roamly-pack-gate-checks.mjs"
+    "test:pack-gate": "node --experimental-strip-types --import ./scripts/roamly-phase5-test-register.mjs scripts/roamly-pack-gate-checks.mjs",
+    "test:tier": "node --experimental-strip-types --import ./scripts/roamly-phase5-test-register.mjs scripts/roamly-tier-checks.mjs"
   },
   "dependencies": {
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
