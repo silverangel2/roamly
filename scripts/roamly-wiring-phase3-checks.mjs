@@ -222,7 +222,7 @@ if (section("C")) {
     collectorCalls += 1;
     await new Promise((r) => setTimeout(r, 200));
     return {
-      candidates: normalizeRecordedPack(recordedPackOf("Banff")).candidates.slice(0, 12),
+      candidates: (() => { const all = normalizeRecordedPack(recordedPackOf("Banff")).candidates; return [...all.slice(0, 8), ...all.filter((c) => c.kind === "museum" || c.kind === "attraction").slice(0, 6)]; })(), // pack-gate floor (2026-12-20): slice must carry sights
       provenance: { source: "phase3-proof", sourceRef: null, recordedAt: null, label: "slow fake collector" }
     };
   };

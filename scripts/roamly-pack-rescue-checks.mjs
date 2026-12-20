@@ -67,7 +67,11 @@ function testDestination() {
 function fakeCandidates() {
   return [
     { candidateKey: "osm:test/stay-1", osmKey: "test/stay-1", kind: "stay", name: "Rescuetown Grand Hotel", nameEn: null, pos: { lat: 35.681, lon: 139.691 }, hoursRaw: null, tags: {}, url: "https://example.invalid/stay", enrichment: null },
-    { candidateKey: "osm:test/sight-1", osmKey: "test/sight-1", kind: "museum", name: "Rescuetown Museum", nameEn: null, pos: { lat: 35.682, lon: 139.69 }, hoursRaw: null, tags: {}, url: "https://example.invalid/museum", enrichment: null }
+    { candidateKey: "osm:test/sight-1", osmKey: "test/sight-1", kind: "museum", name: "Rescuetown Museum", nameEn: null, pos: { lat: 35.682, lon: 139.69 }, hoursRaw: null, tags: {}, url: "https://example.invalid/museum", enrichment: null },
+    // Pack-gate floor padding (2026-12-20): a publishable pack needs
+    // >= 4 sights / >= 8 candidates; the named rows above stay first.
+    ...Array.from({ length: 5 }, (_, i) => ({ candidateKey: `osm:test/sight-pad-${i + 2}`, osmKey: `test/sight-pad-${i + 2}`, kind: "museum", name: `Pad Museum ${i + 2}`, nameEn: null, pos: { lat: 45.01 + i * 0.001, lon: -64.0 }, hoursRaw: null, tags: {}, url: null, enrichment: null })),
+    ...Array.from({ length: 3 }, (_, i) => ({ candidateKey: `osm:test/stay-pad-${i + 2}`, osmKey: `test/stay-pad-${i + 2}`, kind: "stay", name: `Pad Hotel ${i + 2}`, nameEn: null, pos: { lat: 45.02 + i * 0.001, lon: -64.0 }, hoursRaw: null, tags: {}, url: null, enrichment: null }))
   ];
 }
 const TEST_PROVENANCE = { source: "test", sourceRef: "pack-rescue-checks", recordedAt: "2026-11-07T00:00:00.000Z", label: "pack rescue collector" };
