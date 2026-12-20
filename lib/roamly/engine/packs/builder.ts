@@ -606,6 +606,17 @@ export async function runBuildJob(
   if (!destination) throw new PackStoreError("UNKNOWN_DESTINATION", `job ${jobId} targets unregistered destination`);
   const version = await store.beginVersion(jobId, lease.leaseId, PACK_CLASSIFIER_VERSION, PACK_SCHEMA_VERSION);
   const publish = (collected: CollectedBuild): Promise<PackVersionRecord> => {
+    // PACK GATE (2026-12-20): every lane publishes through this one
+    // seam, so the floor is checked here — a below-floor collection
+    // fails the build (recorded) instead of publishing ready and
+    // superseding whatever good pack was serving.
+    // Recorded seed packs are curated input, not a collection lane —
+    // the gate guards collected packs, seeds publish as recorded.
+    const gateFailure =
+      collected.provenance.source === "recorded-shadow-pack"
+        ? null
+        : packGateVerdict(packCounts(collected.candidates));
+    if (gateFailure) throw new Error(gateFailure);
     // beginVersion stamped the default (OSM) classifier version
     // before collection — the version row has to exist for the
     // lease/fencing flow. When the Open Places fallback lane is
@@ -794,6 +805,31 @@ export async function drainQueuedBuilds(
  *  multi-day trip wants several distinct sights per day; under
  *  this count the registry box alone cannot honestly fill days. */
 export const THIN_PACK_SIGHTS = 12;
+
+/** Publish floor (2026-12-20, pack-quality layer): a collected pack
+ *  below this bar must not publish as "ready". Wuwei published a
+ *  1-candidate pack and generation built a near-empty 4-day trip on
+ *  it; Shaoguan/Xinxiang (1), Yongzhou (2) and Yulin (2 sights)
+ *  already serve in that class. The floor sits below sparse-but-real
+ *  destinations (Fredericton 6 sights/10 total, Lunenburg 7/16 —
+ *  2026-12-20 ready-pack distribution: 5 of 61 ready packs fall
+ *  below it, all empty-trip class) and below THIN_PACK_SIGHTS, so
+ *  the thin widen/enrich/label sequence still runs first and a
+ *  genuinely sparse destination still ships a labelled sparse trip.
+ *  Below floor the build FAILS with the reason recorded: nothing
+ *  publishes, an existing ready pack keeps serving untouched (I4),
+ *  and the next read enqueues a fresh build. */
+export const PACK_GATE_MIN_SIGHTS = 4;
+export const PACK_GATE_MIN_TOTAL = 8;
+
+export function packGateVerdict(counts: { sights: number; total: number }): string | null {
+  if (counts.sights >= PACK_GATE_MIN_SIGHTS && counts.total >= PACK_GATE_MIN_TOTAL) return null;
+  return (
+    `pack_gate_below_floor: ${counts.sights} sights / ${counts.total} candidates ` +
+    `(floor ${PACK_GATE_MIN_SIGHTS} sights / ${PACK_GATE_MIN_TOTAL} candidates) — ` +
+    `refusing to publish an empty-trip pack as ready`
+  );
+}
 
 /** Merge two candidate sets: existing rows win; an incoming row
  *  is dropped when its candidateKey already exists or it is the
@@ -1406,7 +1442,18 @@ export async function readServingPack(
   const now = options?.now ?? new Date();
   const freshnessMs = options?.freshnessMs ?? PACK_FRESHNESS_MS;
   const builtMs = ready.dto.builtAt ? new Date(ready.dto.builtAt).getTime() : 0;
-  const stale = now.getTime() - builtMs > freshnessMs;
+  // PACK GATE (2026-12-20): a below-floor ready pack (published
+  // before the gate, e.g. Wuwei's 1 candidate) still SERVES — I4
+  // stale-while-revalidate is untouched — but it counts as stale
+  // regardless of age, so a refresh is always in flight for it.
+  const byKind = ready.dto.counts?.byKind ?? {};
+  const readySights = [...SIGHT_KINDS, ...EXCURSION_KINDS].reduce(
+    (sum, kind) => sum + (byKind[kind] ?? 0),
+    0
+  );
+  const belowFloor =
+    packGateVerdict({ sights: readySights, total: ready.dto.counts?.candidates ?? 0 }) !== null;
+  const stale = belowFloor || now.getTime() - builtMs > freshnessMs;
   let refreshJobId: string | null = null;
   if (stale) {
     const { job } = await store.enqueueBuild(destinationId, "refresh");

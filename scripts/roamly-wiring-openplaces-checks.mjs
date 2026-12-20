@@ -153,9 +153,12 @@ function overpassFetcher(mode, calls) {
       if (q.includes('"tourism"')) {
         elements.push({ type: "node", id: 910001, lat: 46.8155, lon: -71.2075, tags: { name: "Fixture Museum", tourism: "museum" } });
         elements.push({ type: "node", id: 910002, lat: 46.812, lon: -71.205, tags: { name: "Fixture Lookout", tourism: "viewpoint" } });
+        // Pack-gate floor padding (2026-12-20): publishable >= 4 sights / >= 8 total.
+        for (let i = 0; i < 5; i++) elements.push({ type: "node", id: 910010 + i, lat: 46.82 + i * 0.001, lon: -71.21, tags: { name: `Fixture Museum ${i + 2}`, tourism: "museum" } });
       }
       if (q.includes('"amenity"~"restaurant')) {
         elements.push({ type: "node", id: 910003, lat: 46.813, lon: -71.209, tags: { name: "Fixture Bistro", amenity: "restaurant" } });
+        for (let i = 0; i < 3; i++) elements.push({ type: "node", id: 910020 + i, lat: 46.814 + i * 0.001, lon: -71.209, tags: { name: `Fixture Bistro ${i + 2}`, amenity: "restaurant" } });
       }
       return resp(200, { elements });
     }
