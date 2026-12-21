@@ -2,7 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { isCronRequestAuthorized } from "@/lib/roamly/cronAuth";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { SupabasePackStore } from "@/lib/roamly/engine/packs/supabaseStore";
-import { drainQueuedBuilds, primaryCollector } from "@/lib/roamly/engine/packs/builder";
+import {
+  drainQueuedBuilds,
+  primaryCollector,
+  runProactiveRefresh
+} from "@/lib/roamly/engine/packs/builder";
 import { anyWorkPresent, countWorkRows } from "@/lib/roamly/workGate";
 import { recordCronHeartbeat } from "@/lib/roamly/cronHeartbeat";
 
@@ -51,6 +55,47 @@ export async function GET(request: NextRequest) {
       { status: 503 }
     );
 
+  // PROACTIVE REFRESH (quality plan Phase 2, 2026-12-21): in the
+  // nightly window (07:15 UTC tick ≈ 03:15 AST) enqueue a bounded
+  // batch of due rebuilds — waitlist first, golden cities, Tier C,
+  // stalest — before the work gate, so tonight's batch drains in
+  // this same run. Enqueue coalesces with any build already queued
+  // or building; the publish gate prevents a thin rebuild
+  // superseding a good pack. Fail-open: a selection error must
+  // never block the drain of work already queued.
+  let proactive: Array<{ destinationId: string; reason: string; coalesced: boolean }> = [];
+  if (new Date().getUTCHours() === 7) {
+    try {
+      const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+      const { data: waitlistRows } = await admin
+        .from("roamly_app_events")
+        .select("metadata")
+        .eq("event_type", "destination_waitlist")
+        .gte("created_at", since)
+        .limit(200);
+      const waitlistDestinationIds = [
+        ...new Set(
+          (waitlistRows ?? [])
+            .map((row) => (row.metadata as { destinationId?: string } | null)?.destinationId)
+            .filter((id): id is string => typeof id === "string" && id.length > 0)
+        )
+      ];
+      const selected = await runProactiveRefresh(new SupabasePackStore(admin), {
+        waitlistDestinationIds
+      });
+      proactive = selected.map((s) => ({
+        destinationId: s.destinationId,
+        reason: s.reason,
+        coalesced: s.coalesced
+      }));
+    } catch (error) {
+      console.error(
+        "proactive refresh enqueue failed (drain continues):",
+        error instanceof Error ? error.message : error
+      );
+    }
+  }
+
   // EGRESS DIET (F2): work gate. Builds are enqueued by the
   // generation seam on cold reads (the event); this hourly drain is
   // the sweeper. drainQueuedBuilds processes rows with status
@@ -64,7 +109,7 @@ export async function GET(request: NextRequest) {
   );
   if (!anyWorkPresent([queuedBuilds])) {
     await recordCronHeartbeat(admin, "roamly-pack-refresh", true, { gated: true });
-    return NextResponse.json({ ok: true, gated: true, reason: "no_queued_or_building_pack_builds", published: [] });
+    return NextResponse.json({ ok: true, gated: true, reason: "no_queued_or_building_pack_builds", proactive, published: [] });
   }
 
   const store = new SupabasePackStore(admin);
@@ -75,6 +120,7 @@ export async function GET(request: NextRequest) {
     await recordCronHeartbeat(admin, "roamly-pack-refresh", true);
     return NextResponse.json({
       ok: true,
+      proactive,
       published: published.map((version) => ({
         packVersionId: version.dto.packVersionId,
         destinationId: version.dto.destinationId,
