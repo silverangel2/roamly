@@ -33,9 +33,12 @@ function deepEq(actual, expected, label) {
 
 const NOW = new Date("2026-12-21T07:15:00Z");
 const daysAgo = (d) => new Date(NOW.getTime() - d * 86400000).toISOString();
+// Phase 3 (2026-12-22): Tier A requires museum-or-gallery>=1 and
+// park>=1, so the fixture's sight stock carries one of each
+// (sights total unchanged).
 const counts = (candidates, food, sights, stay) => ({
   candidates,
-  byKind: { food, attraction: sights, stay }
+  byKind: { food, attraction: Math.max(0, sights - 2), museum: 1, park: 1, stay }
 });
 const cand = (destinationId, displayName, c, builtAt) => ({
   destinationId,

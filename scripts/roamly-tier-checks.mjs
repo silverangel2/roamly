@@ -66,8 +66,11 @@ eq(destinationTier(PARIS, "2026-11-10T00:00:00Z", NOW), "B", "§C Paris pack 40d
 eq(destinationTier(TORONTO, "2026-10-25T00:00:00Z", NOW), "B", "§C old B stays B");
 
 // §D — boundary thresholds are exact.
-eq(destinationTier({ candidates: 200, byKind: { food: 10, stay: 5, park: 30 } }, "2026-12-19T00:00:00Z", NOW), "A", "§D A floor exact");
-eq(destinationTier({ candidates: 199, byKind: { food: 10, stay: 5, park: 30 } }, "2026-12-19T00:00:00Z", NOW), "B", "§D 199 candidates is B");
+// Phase 3 (2026-12-22): Tier A also requires museum-or-gallery>=1
+// and park>=1 (coverage minimums) — the A-floor fixture carries a
+// museum; sights stay exactly 30 (29 park + 1 museum).
+eq(destinationTier({ candidates: 200, byKind: { food: 10, stay: 5, park: 29, museum: 1 } }, "2026-12-19T00:00:00Z", NOW), "A", "§D A floor exact");
+eq(destinationTier({ candidates: 199, byKind: { food: 10, stay: 5, park: 29, museum: 1 } }, "2026-12-19T00:00:00Z", NOW), "B", "§D 199 candidates is B");
 eq(destinationTier({ candidates: 30, byKind: { park: 8 } }, "2026-12-19T00:00:00Z", NOW), "B", "§D B floor exact");
 eq(destinationTier({ candidates: 29, byKind: { park: 8 } }, "2026-12-19T00:00:00Z", NOW), "C", "§D 29 candidates is C");
 eq(destinationTier({ candidates: 500, byKind: { park: 7 } }, "2026-12-19T00:00:00Z", NOW), "C", "§D big pack, 7 sights is C");

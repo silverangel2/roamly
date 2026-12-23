@@ -114,9 +114,15 @@ export async function GET(request: NextRequest) {
 
   const store = new SupabasePackStore(admin);
   try {
-    const published = await drainQueuedBuilds(store, () => primaryCollector(), {
-      workerId: "pack-refresh-cron"
-    });
+    // Coverage pass ON here only (quality plan Phase 3): cron
+    // drains are refresh builds inside the 300 s box; the customer
+    // kick path keeps primaryCollector() defaults and never pays
+    // the bounded widened attempt.
+    const published = await drainQueuedBuilds(
+      store,
+      () => primaryCollector(undefined, undefined, { coveragePass: true }),
+      { workerId: "pack-refresh-cron" }
+    );
     await recordCronHeartbeat(admin, "roamly-pack-refresh", true);
     return NextResponse.json({
       ok: true,

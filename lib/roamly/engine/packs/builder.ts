@@ -851,9 +851,53 @@ export const TIER_A_MIN_CANDIDATES = 200;
 export const TIER_A_MIN_FOOD = 10;
 export const TIER_A_MIN_SIGHTS = 30;
 export const TIER_A_MIN_STAY = 5;
+/** Per-kind coverage minimums for Tier A (quality plan Phase 3,
+ *  2026-12-22): A requires coverage, not just size — Brussels'
+ *  3,570-candidate pack had 0 museum / 0 park and tiered on size
+ *  alone. Museum-or-gallery and park floors are 1: the daily-test
+ *  keyword legs ("a museum", "a park") need one real place to land
+ *  on; higher floors would demote honest small-city A packs for a
+ *  stock depth the solver does not need (sights>=30 already carries
+ *  depth). Food/stay floors reuse the Tier A minimums above. */
+export const TIER_A_MIN_MUSEUM_OR_GALLERY = 1;
+export const TIER_A_MIN_PARK = 1;
 export const TIER_B_MIN_CANDIDATES = 30;
 export const TIER_B_MIN_SIGHTS = 8;
 export const TIER_A_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+export type CoverageKind = "food" | "stay" | "museum-or-gallery" | "park";
+
+export interface CoverageGap {
+  kind: CoverageKind;
+  /** Candidate kinds that satisfy this coverage kind. */
+  kinds: readonly string[];
+  have: number;
+  need: number;
+}
+
+/** Which per-kind coverage minimums a pack's counts miss. The
+ *  collector coverage pass (primaryCollector, refresh builds only)
+ *  attempts exactly these kinds; destinationTier requires none. */
+export function coverageGaps(byKind: Record<string, number>): CoverageGap[] {
+  const specs: Array<{ kind: CoverageKind; kinds: readonly string[]; need: number }> = [
+    { kind: "food", kinds: ["food"], need: TIER_A_MIN_FOOD },
+    { kind: "stay", kinds: ["stay"], need: TIER_A_MIN_STAY },
+    { kind: "museum-or-gallery", kinds: ["museum", "gallery"], need: TIER_A_MIN_MUSEUM_OR_GALLERY },
+    { kind: "park", kinds: ["park"], need: TIER_A_MIN_PARK }
+  ];
+  const gaps: CoverageGap[] = [];
+  for (const spec of specs) {
+    const have = spec.kinds.reduce((sum, kind) => sum + (byKind[kind] ?? 0), 0);
+    if (have < spec.need) gaps.push({ ...spec, have });
+  }
+  return gaps;
+}
+
+function byKindCounts(candidates: readonly StoredCandidate[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const c of candidates) out[c.kind] = (out[c.kind] ?? 0) + 1;
+  return out;
+}
 
 export function destinationTier(
   counts: { candidates: number; byKind: Record<string, number> } | null,
@@ -868,9 +912,8 @@ export function destinationTier(
   );
   const isA =
     counts.candidates >= TIER_A_MIN_CANDIDATES &&
-    (byKind.food ?? 0) >= TIER_A_MIN_FOOD &&
     sights >= TIER_A_MIN_SIGHTS &&
-    (byKind.stay ?? 0) >= TIER_A_MIN_STAY;
+    coverageGaps(byKind).length === 0;
   if (isA) {
     const builtMs = builtAt ? new Date(builtAt).getTime() : 0;
     return now.getTime() - builtMs > TIER_A_MAX_AGE_MS ? "B" : "A";
@@ -1234,7 +1277,27 @@ export interface LiveCollectorOptions {
    *  inject a small envelope to prove the lane returns inside it
    *  instead of running each phase on a fresh budget. */
   laneDeadlineMs?: number;
+  /** Per-kind coverage pass (quality plan Phase 3, 2026-12-22).
+   *  Default OFF: the customer kick path (45 s budget) never pays
+   *  for it. The hourly cron drain — refresh builds inside the
+   *  300 s box — turns it on. Build reason is not plumbed to the
+   *  collector (PackCollector sees only the destination), so the
+   *  drain/kick call-site split is the refresh-vs-cold boundary. */
+  coveragePass?: boolean;
+  /** Coverage attempt budget cap (default COVERAGE_DEADLINE_MS). */
+  coverageDeadlineMs?: number;
 }
+
+/** One widened-radius coverage attempt gets at most this long —
+ *  bounded extra collector time inside the cron's 300 s box, on top
+ *  of a lane that already finished. Fail-open: expiry/failure
+ *  publishes the pack as collected (Tier B by tier math). */
+export const COVERAGE_DEADLINE_MS = 60_000;
+/** Merged coverage rows are capped per gap kind: enough stock for
+ *  Tier A plus solver choice, without a 15 km metro food haul
+ *  bloating the pack (Toronto-class widen could return thousands
+ *  of food nodes; the pack needs tens). */
+export const COVERAGE_MAX_ROWS_PER_KIND = 50;
 
 /** The leg-matrix tail every collection lane shares: OSRM /table
  *  per profile at build time, cached in the version; zero per-trip
@@ -1480,6 +1543,80 @@ export interface PrimaryCollectorOptions extends LiveCollectorOptions {
  *  provenance names the lane that served. An extract-lane error
  *  is a lane miss (logged), never a build failure — the live
  *  lane behind it owns the failure surface exactly as before. */
+/** Per-kind coverage pass (quality plan Phase 3, 2026-12-22).
+ *  Root causes it answers: the extract lane serves on sight stock
+ *  alone and the live lane's widen/enrich engages only on thin
+ *  SIGHTS, so a big pack with zero food / zero museum published
+ *  as-is (Brussels/Toronto/Montreal/London/Singapore zeros,
+ *  2026-12-20 distribution). When the collected pack misses a
+ *  coverage minimum, make ONE bounded widened-radius (~15 km) OSM
+ *  attempt and merge ONLY the missing kinds (capped per kind).
+ *  For an extract-served pack this is the alternate lane; for a
+ *  live-served pack, the widened radius — either way the outcome
+ *  (filled counts, or the still-missing kinds) is recorded in
+ *  provenance, so a collector limit is written down, not silent.
+ *  Fail-open throughout: any failure returns the pack as
+ *  collected; publish above the gate floor is never blocked.
+ *  Packs under Tier B size skip the pass — sparse destinations
+ *  already ran the thin widen/enrich sequence, and Tier A
+ *  promotion is not their question. */
+async function applyCoveragePass(
+  fetcher: Fetcher,
+  policy: FetchPolicy,
+  options: PrimaryCollectorOptions,
+  destination: DestinationDTO,
+  built: CollectedBuild
+): Promise<CollectedBuild> {
+  if (!options.coveragePass) return built;
+  if (built.candidates.length < TIER_B_MIN_CANDIDATES) return built;
+  const gaps = coverageGaps(byKindCounts(built.candidates));
+  if (gaps.length === 0) return built;
+  const wantedKinds = new Set(gaps.flatMap((gap) => gap.kinds));
+  let extra: StoredCandidate[] = [];
+  try {
+    extra = await widenCollection(
+      fetcher,
+      destination,
+      policy,
+      options.coverageDeadlineMs ?? COVERAGE_DEADLINE_MS
+    );
+  } catch {
+    extra = []; // widenCollection already swallows; belt and braces
+  }
+  const perKind = new Map<string, number>();
+  const fill = extra.filter((c) => {
+    if (!wantedKinds.has(c.kind)) return false;
+    const taken = perKind.get(c.kind) ?? 0;
+    if (taken >= COVERAGE_MAX_ROWS_PER_KIND) return false;
+    perKind.set(c.kind, taken + 1);
+    return true;
+  });
+  const candidates = fill.length ? mergeCandidates(built.candidates, fill) : built.candidates;
+  const after = byKindCounts(candidates);
+  const outcome = gaps
+    .map((gap) => {
+      const now = gap.kinds.reduce((sum, kind) => sum + (after[kind] ?? 0), 0);
+      return now >= gap.need
+        ? `${gap.kind} ${gap.have}->${now}`
+        : `${gap.kind} still ${now} (need ${gap.need})`;
+    })
+    .join(", ");
+  const provenance = {
+    ...built.provenance,
+    label: `${built.provenance.label ?? ""}; coverage pass (widened ~15 km OSM, missing kinds only): ${outcome}`
+  };
+  if (candidates === built.candidates) return { ...built, provenance };
+  // Coverage rows joined after the lane built its leg matrix:
+  // rebuild it over the merged set so solver picks among the new
+  // rows route for real; keep the lane's matrix if routing is now
+  // unreachable (never trade a matrix for none).
+  const legMatrix =
+    (await attachLegMatrix(fetcher, destination, candidates).catch(() => null)) ??
+    built.legMatrix ??
+    null;
+  return { candidates, provenance, legMatrix };
+}
+
 export function primaryCollector(
   fetcher: Fetcher = systemFetcher,
   policy: FetchPolicy = DEFAULT_FETCH_POLICY,
@@ -1500,17 +1637,17 @@ export function primaryCollector(
       const counts = packCounts(extract.candidates);
       if (counts.sights >= THIN_PACK_SIGHTS) {
         const legMatrix = await attachLegMatrix(fetcher, destination, extract.candidates);
-        return {
+        return applyCoveragePass(fetcher, policy, options, destination, {
           candidates: extract.candidates,
           provenance: extractBuildProvenance(extract, toInstant(new Date())),
           legMatrix
-        };
+        });
       }
       console.warn(
         `[packs] extract for ${destination.displayName} is thin (${counts.sights} sights < ${THIN_PACK_SIGHTS}); falling back to live collection.`
       );
     }
-    return live(destination);
+    return applyCoveragePass(fetcher, policy, options, destination, await live(destination));
   };
 }
 
