@@ -208,6 +208,7 @@
     "test:wiring-openplaces": "node --experimental-strip-types --import ./scripts/roamly-phase5-test-register.mjs scripts/roamly-wiring-openplaces-checks.mjs",
     "test:pack-kick": "node --experimental-strip-types --import ./scripts/roamly-phase5-test-register.mjs scripts/roamly-pack-kick-checks.mjs",
     "test:mustsee-match": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs scripts/roamly-mustsee-match-checks.mjs",
+    "test:keyword-market-batch": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs --import ./scripts/roamly-test-server-only-register.mjs scripts/roamly-keyword-market-batch-checks.mjs",
     "test:europe-findings": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs --import ./scripts/roamly-test-server-only-register.mjs scripts/roamly-europe-findings-checks.mjs",
     "test:rome-landmark": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs --import ./scripts/roamly-test-server-only-register.mjs scripts/roamly-rome-landmark-checks.mjs",
     "test:pack-read-perf": "node --experimental-strip-types --import ./scripts/roamly-test-register.mjs --import ./scripts/roamly-test-server-only-register.mjs scripts/roamly-pack-read-perf-checks.mjs",

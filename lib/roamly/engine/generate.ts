@@ -827,6 +827,12 @@ export function runEnginePlan(params: {
    *  completed days of the same trip — same rule, same threading.
    *  Only the day-batch call passes this. */
   priorActivities?: Array<{ key?: string | null; name?: string | null }> | null;
+  /** Must-see day pins (2026-12-24, golden keyword-market miss):
+   *  the day each must-see landed on in the clean (no-priors)
+   *  solve, threaded into solveTrip's mustSeeDayPins so a batch
+   *  re-solve keeps it on that day. Only the day-batch call
+   *  passes this, and only when priors exist. */
+  mustSeeDayPins?: Record<string, number> | null;
 }): EnginePlanRun {
   const { pack, payload, totalDayCount } = params;
   const scoredStays = scoreStays(pack);
@@ -858,7 +864,8 @@ export function runEnginePlan(params: {
     baseName: ctx.anchorName,
     pinnedStay: ctx.pinnedStay,
     priorMeals: params.priorMeals || null,
-    priorActivities: params.priorActivities || null
+    priorActivities: params.priorActivities || null,
+    mustSeeDayPins: params.mustSeeDayPins || null
   });
 
   const anchorStay = scoredStays.find((s) => s.key === ctx.anchorKey) || null;
@@ -909,6 +916,38 @@ export function runEnginePlan(params: {
   const judge = judgeTrip(daysOut, { earliestMin: ctx.earliestMin });
   const emotion = auditTrip(daysOut, { profile: partyProfile(null, payload.specialNotes || "") });
   return { plan, ctx, daysOut, judge, emotionHard: emotion.hard };
+}
+
+/** Must-see day pins from a clean solve (2026-12-24, golden
+ *  keyword-market miss): each day batch re-solves the WHOLE trip
+ *  with the completed days' items as priors and keeps only its
+ *  own day. A must-see whose natural landing day is late (the
+ *  local food market force-placed on day 3 of the clean solve)
+ *  force-places on day 1 of the batch-2/3 re-solves — the priors
+ *  free room there — a day those batches discard, so the kept
+ *  days never carry it and the assembly reconciliation names an
+ *  honest gap for a market the pack plainly holds (Calgary /
+ *  Banff / Halifax / Ottawa / Quebec City, golden
+ *  2026-12-23/24; reproduced exactly from the serving packs).
+ *  Pinning each must-see to the day the clean solve placed it
+ *  (the solver's existing mustSeeDayPins: reserved in pick(),
+ *  leads its pinned day, force-placement honours the pin) makes
+ *  placement stable across batch re-solves. Pins for days
+ *  already kept (before fromDayIdx) are dropped: that must-see
+ *  is either already in a kept day (satisfied) or was lost
+ *  there, and pinning it to a kept day would guarantee the loss
+ *  instead of letting force-placement try the remaining days. */
+export function deriveMustSeeDayPins(
+  cleanPlan: SolveResult,
+  fromDayIdx: number
+): Record<string, number> {
+  const pins: Record<string, number> = {};
+  for (const result of cleanPlan.mustSeeResults) {
+    if (result.status !== "scheduled" || result.day == null) continue;
+    const dayIdx = result.day - 1;
+    if (dayIdx >= fromDayIdx) pins[result.id] = dayIdx;
+  }
+  return pins;
 }
 
 function earliestLabelFor(extracted: ExtractedConstraints): string {
@@ -2011,7 +2050,22 @@ async function runDayBatchStage(params: {
     }
   }
 
-  const planRun = runEnginePlan({ pack, payload, totalDayCount: state.totalDayCount, anchorOverride: run.anchor, priorMeals, priorActivities });
+  // Must-see day pins (2026-12-24, golden keyword-market miss):
+  // with priors in play this re-solve discards every day but the
+  // batch's own, and an unpinned must-see migrates onto a
+  // discarded day (deriveMustSeeDayPins). The clean solve is
+  // deterministic over the same pack/payload/anchor, so its
+  // placement days are re-derived here rather than persisted —
+  // no state shape change. The first batch has no priors and
+  // plans exactly as before.
+  const mustSeeDayPins =
+    priorMeals.length || priorActivities.length
+      ? deriveMustSeeDayPins(
+          runEnginePlan({ pack, payload, totalDayCount: state.totalDayCount, anchorOverride: run.anchor }).plan,
+          Math.min(...batch.dayNumbers) - 1
+        )
+      : null;
+  const planRun = runEnginePlan({ pack, payload, totalDayCount: state.totalDayCount, anchorOverride: run.anchor, priorMeals, priorActivities, mustSeeDayPins });
   const mustSeeKeys = new Set(
     planRun.plan.mustSeeResults.map((m) => m.itemKey).filter((k): k is string => typeof k === "string" && k.length > 0)
   );
