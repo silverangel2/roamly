@@ -315,7 +315,8 @@
     "test:tier": "node --experimental-strip-types --import ./scripts/roamly-phase5-test-register.mjs scripts/roamly-tier-checks.mjs",
     "test:proactive-refresh": "node --experimental-strip-types --import ./scripts/roamly-phase5-test-register.mjs scripts/roamly-proactive-refresh-checks.mjs",
     "test:collector-coverage": "node --experimental-strip-types --import ./scripts/roamly-phase5-test-register.mjs scripts/roamly-collector-coverage-checks.mjs",
-    "test:engine-job-routing": "node scripts/roamly-engine-job-routing-checks.mjs"
+    "test:engine-job-routing": "node scripts/roamly-engine-job-routing-checks.mjs",
+    "test:identity": "node --experimental-strip-types --import ./scripts/roamly-phase5-test-register.mjs scripts/roamly-identity-checks.mjs"
   },
   "dependencies": {
     "@ffmpeg-installer/ffmpeg": "^1.1.0",

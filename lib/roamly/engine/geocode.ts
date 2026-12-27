@@ -1,5 +1,6 @@
 import { PHOTON_SOURCE, searchPhoton } from "@/lib/roamly/engine/photon";
 import { destinationRegistryId, shadowBBox } from "@/lib/roamly/engine/packs/destinations";
+import { sameDestinationName } from "@/lib/roamly/engine/packs/identity";
 import type { DestinationDTO } from "@/lib/roamly/engine/types";
 import type { UtcInstant } from "@/lib/roamly/engine/time";
 
@@ -142,6 +143,10 @@ export function placeNameMatchesRequest(requested: string, canonical: string): b
   const got = normalizePlaceNameForMatch(canonical);
   if (!want || !got) return false;
   if (want === got) return true;
+  // Canonical alias identity (packs/identity.ts): "NYC" is
+  // "New York", "Zamboanga" is "Zamboanga City" — the same
+  // destination under a known variant name, never a substitute.
+  if (sameDestinationName(requested, canonical)) return true;
   const wantTokens = want.split(" ");
   const gotTokens = got.split(" ");
   const prefixOf = (short: string[], long: string[]) =>
