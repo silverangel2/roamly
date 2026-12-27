@@ -29,7 +29,7 @@ import {
   advanceEngineGeneration,
   buildEngineRuntimeDeps,
   schedulePackKickAfterResponse,
-  zeroEngineEnabledForJob
+  ZERO_ENGINE_GENERATION_VERSION
 } from "@/lib/roamly/engine/generate";
 import { schedulePackDrive } from "@/lib/roamly/engine/packs/kick";
 import { SupabasePackStore } from "@/lib/roamly/engine/packs/supabaseStore";
@@ -843,17 +843,22 @@ async function processClaimedJob(params: {
       // zero-engine generation version advances through the engine
       // adapter, which implements the same staged contract — same
       // state document, lease discipline, watchdog and progress shape —
-      // so everything around this call is unchanged. The flag is
-      // re-checked on every wake: with the flag off (the default),
-      // zeroEngineEnabledForJob is false for every job and the
-      // incumbent driver below serves everything, byte-for-byte. If the
-      // flag is switched off mid-flight, the incumbent takes over the
-      // shared state document from the completed engine days
-      // (documented emergency rollback). If the flag is on but the
-      // engine runtime is not live in this deployment, the wake fails
-      // WITHOUT touching the state — never a silent fallback to model
-      // calls for an engine job.
-      const engineJob = zeroEngineEnabledForJob({ generationVersion: params.job.generation_version });
+      // so everything around this call is unchanged.
+      //
+      // Yishui 2026-12-24 (Yichun 2026-11-18 same): routing is
+      // VERSION-ONLY. ROAMLY_ZERO_ENGINE_ENABLED gates job creation
+      // (tripGenerationRoute), never the driver choice per wake. The
+      // old per-wake flag re-check meant any wake in a runtime
+      // without the flag — a second cron lane/deployment sharing
+      // this queue — handed an in-flight engine job to the incumbent
+      // AI driver, which cannot run in production (no
+      // OPENAI_API_KEY) and killed it permanently with
+      // OPENAI_API_KEY_MISSING. Rollback is stopping creation of
+      // engine jobs; in-flight engine jobs finish on the engine.
+      // If the engine runtime is not live in this deployment, the
+      // wake fails WITHOUT touching the state — never a silent
+      // fallback to model calls for an engine job.
+      const engineJob = params.job.generation_version === ZERO_ENGINE_GENERATION_VERSION;
       const engineDeps = engineJob ? buildEngineRuntimeDeps(params.admin) : null;
       const result =
         engineJob && !engineDeps
