@@ -1658,12 +1658,25 @@ export async function resolveDestinationId(deps: EngineAdvanceDeps, payload: Tri
   // token-prefix either way ("Laoag City" ~ "Laoag"), so real
   // variants still resolve and different places never steal.
   // Exact matches win over prefix matches regardless of order.
+  // Country is part of identity when the payload carries it
+  // (permanent fix step 2, 2026-12-24): a Saint John, Canada trip
+  // must not resolve to the registered Saint John, United States
+  // (Kansas) by name alone — it falls through to auto-registration
+  // with the country hint and registers the real city. Unknown
+  // country keeps the name-only behaviour above.
+  const wantedCountry = getString(payload.destinationCountry).trim();
+  const countryOk = (dest: (typeof destinations)[number]) =>
+    !wantedCountry ||
+    !dest.country ||
+    normalizePlaceNameForMatch(dest.country) === normalizePlaceNameForMatch(wantedCountry);
   for (const dest of destinations) {
+    if (!countryOk(dest)) continue;
     if (wanted.some((w) => normalizePlaceNameForMatch(w) === normalizePlaceNameForMatch(dest.displayName))) {
       return dest.destinationId;
     }
   }
   for (const dest of destinations) {
+    if (!countryOk(dest)) continue;
     if (wanted.some((w) => placeNameMatchesRequest(w, dest.displayName))) return dest.destinationId;
   }
   return autoRegisterDestination(deps, payload);

@@ -45,6 +45,10 @@ import {
   type PoiCollection
 } from "@/lib/roamly/engine/packs/collectors";
 import { buildLegMatrix } from "@/lib/roamly/engine/packs/legMatrix";
+import {
+  GOLDEN_DESTINATION_IDENTITIES,
+  isGoldenDestination
+} from "@/lib/roamly/engine/packs/identity";
 import { solveTrip } from "@/lib/roamly/engine/solver";
 import { scoreStays } from "@/lib/roamly/engine/anchors";
 import { DEFAULT_FETCH_POLICY } from "@/lib/roamly/engine/packs/collectors";
@@ -942,16 +946,14 @@ export function sellBoundaryTierDecision(
 /** Golden cities (quality plan §3): real demand first, popular-
  *  tourist class second. Every golden city must reach Tier A and
  *  stay there; the nightly refresher works them before frontier
- *  staleness. Names match destination displayName (folded). */
-export const GOLDEN_DESTINATIONS: readonly string[] = [
-  "Toronto", "Montreal", "Quebec City", "Vancouver", "Ottawa",
-  "Halifax", "Calgary", "Banff", "Edmonton", "Saint John",
-  "New York City",
-  "London", "Paris", "Rome", "Barcelona", "Madrid", "Lisbon",
-  "Amsterdam", "Vienna", "Dublin", "Porto",
-  "Tokyo", "Bangkok", "Singapore", "Seoul", "Bali",
-  "Kuala Lumpur", "Manila", "Boracay"
-];
+ *  staleness. Identity (canonical name + aliases + expected
+ *  country) lives in packs/identity.ts — matching by folded name
+ *  string alone missed "New York" for golden "New York City" and
+ *  let Saint John, Kansas consume golden Saint John, New
+ *  Brunswick's slot (measured 2026-12-24). This list is derived
+ *  from the identity specs so the two can never drift. */
+export const GOLDEN_DESTINATIONS: readonly string[] =
+  GOLDEN_DESTINATION_IDENTITIES.map((spec) => spec.canonicalName);
 
 /** Nightly enqueue bound. Measured 2026-12-21: 63 ready packs, 46
  *  older than 14 days. At 5/night the backlog clears in ~10 nights;
@@ -966,6 +968,10 @@ export const PROACTIVE_REFRESH_STALE_MS = 14 * 24 * 60 * 60 * 1000;
 export interface ProactiveRefreshCandidate {
   destinationId: string;
   displayName: string;
+  /** Registered country, when the caller has it. Golden matching
+   *  is country-aware: a same-named city in another country is
+   *  not the golden destination. */
+  country?: string;
   counts: { candidates: number; byKind: Record<string, number> } | null;
   builtAt: string | null;
 }
@@ -976,14 +982,6 @@ export interface ProactiveRefreshSelection {
   tier: DestinationTier;
   reason: "waitlist" | "golden" | "tier-c" | "stale";
   ageMs: number | null;
-}
-
-function foldDestinationName(name: string): string {
-  return name
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase()
-    .trim();
 }
 
 /** Pure nightly selection. Priority: (1) waitlist destinations — a
@@ -1004,14 +1002,13 @@ export function selectProactiveRefresh(
   const now = options.now ?? new Date();
   const bound = options.bound ?? PROACTIVE_REFRESH_NIGHTLY_BOUND;
   const waitlist = new Set(options.waitlistDestinationIds ?? []);
-  const golden = new Set(GOLDEN_DESTINATIONS.map(foldDestinationName));
 
   const scored = candidates.map((c) => {
     const tier = destinationTier(c.counts, c.builtAt, now);
     const builtMs = c.builtAt ? new Date(c.builtAt).getTime() : null;
     const ageMs = builtMs === null ? null : now.getTime() - builtMs;
     const stale = ageMs === null || ageMs > PROACTIVE_REFRESH_STALE_MS;
-    const isGolden = golden.has(foldDestinationName(c.displayName));
+    const isGolden = isGoldenDestination(c.displayName, c.country);
     let rank: number | null = null;
     let reason: ProactiveRefreshSelection["reason"] | null = null;
     if (waitlist.has(c.destinationId) && (tier === "C" || stale)) {
@@ -1068,6 +1065,7 @@ export async function runProactiveRefresh(
     candidates.push({
       destinationId: destination.destinationId,
       displayName: destination.displayName,
+      country: destination.country,
       counts: ready ? ready.dto.counts : null,
       builtAt: ready ? ready.dto.builtAt : null
     });
